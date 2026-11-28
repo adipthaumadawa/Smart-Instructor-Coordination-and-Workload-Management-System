@@ -1,9 +1,9 @@
 <?php
 /**
  * ============================================================
- * ROOM SCHEDULES
+ * ROOM MANAGEMENT
  * Smart Instructor Coordination and Workload Management System
- * Non-Academic Staff
+ * System Administrator
  * ============================================================
  */
 
@@ -13,9 +13,9 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/role_check.php';
 require_once __DIR__ . '/../includes/functions.php';
 
-checkRole(ROLE_NON_ACADEMIC);
+checkRole(ROLE_ADMIN);
 
-$pageTitle = "Room Schedules";
+$pageTitle = "Room Management";
 
 
 /*
@@ -168,7 +168,7 @@ if (
 
 
     header(
-        'Location: room_schedules.php'
+        'Location: room_management.php'
     );
 
     exit;
@@ -369,7 +369,7 @@ if (
 
 
     header(
-        'Location: room_schedules.php'
+        'Location: room_management.php'
     );
 
     exit;
@@ -503,7 +503,7 @@ if (
 
 
     header(
-        'Location: room_schedules.php'
+        'Location: room_management.php'
     );
 
     exit;
@@ -1193,7 +1193,7 @@ include __DIR__ . '/../includes/header.php';
                 <div class="button-area">
 
                     <a
-                        href="room_schedules.php"
+                        href="room_management.php"
                         class="btn btn-outline"
                     >
                         Cancel
@@ -1400,7 +1400,7 @@ include __DIR__ . '/../includes/header.php';
 
                                         <a
                                             href="
-                                                room_schedules.php?edit=<?= urlencode(
+                                                room_management.php?edit=<?= urlencode(
                                                     $room['room_name']
                                                 )
                                             ?>"

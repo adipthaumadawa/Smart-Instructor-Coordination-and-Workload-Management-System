@@ -58,6 +58,7 @@ if (!function_exists('sidebar_link')) {
         echo '<p class="sidebar-label">Administration</p>';
         sidebar_link('admin/users.php', 'Users', 'users', $currentPage);
         sidebar_link('admin/roles.php', 'Roles & access', 'shield', $currentPage);
+        sidebar_link('admin/room_management.php', 'Add / Manage Lecture Halls', 'square-pen', $currentPage);
         sidebar_link('admin/lecture_hall_booking.php', 'Lecture Hall Booking', 'door', $currentPage);
         sidebar_link('admin/activity_logs.php', 'Activity logs', 'history', $currentPage);
         sidebar_link('admin/settings.php', 'System settings', 'settings', $currentPage);
@@ -83,7 +84,6 @@ if (!function_exists('sidebar_link')) {
       if ($currentRole === ROLE_NON_ACADEMIC) {
         echo '<p class="sidebar-label">Timetable</p>';
         sidebar_link('non_academic/timetable_records.php', 'Timetable Requirements', 'calendar', $currentPage);
-        sidebar_link('non_academic/room_schedules.php', 'Room & Lab Schedules', 'square-pen', $currentPage);
         sidebar_link('non_academic/lecture_hall_booking.php', 'Lecture Hall Booking', 'calendar', $currentPage);
         echo '<p class="sidebar-label">Attendance &amp; Leave</p>';
         sidebar_link('non_academic/attendance.php', 'Manage Attendance', 'user-check', $currentPage);
