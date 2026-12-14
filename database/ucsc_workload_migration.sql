@@ -1,10 +1,9 @@
 -- UCSC workload schema, version 1. XAMPP MariaDB 10.4.32 target.
 -- Use the XAMPP client in batch mode without --force. See the compatibility report.
 -- Requires exclusive schema-change window and visibility of all target objects.
--- SAFETY HOLD: this guard currently permits both smart_instructor_system and
--- ucsc_workload_disposable_42. Do not invoke from automation or deployment.
--- Keep excluded until a separately reviewed production deployment guard and
--- process are approved. Disposable validation does not authorize production use.
+-- SAFETY HOLD: this migration is restricted to the disposable validation
+-- schema. Do not invoke from deployment automation. Production requires a
+-- separately reviewed and approved production-specific migration procedure.
 -- Set @ucsc_expected_schema explicitly in the same session after authorization.
 -- Run the verifier first. Skip a verified complete installation.
 -- The server executes the guards and DDL in one compound statement; a guard
@@ -17,7 +16,7 @@ BEGIN NOT ATOMIC
 
     IF DATABASE() IS NULL OR @ucsc_expected_schema IS NULL
        OR BINARY DATABASE() <> BINARY @ucsc_expected_schema
-       OR BINARY DATABASE() NOT IN ('smart_instructor_system', 'ucsc_workload_disposable_42') THEN
+       OR BINARY DATABASE() <> BINARY 'ucsc_workload_disposable_42' THEN
         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'UCSC: target schema is not explicitly authorized';
     END IF;
 

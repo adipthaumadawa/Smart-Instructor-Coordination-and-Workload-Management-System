@@ -5,7 +5,7 @@ PHP application for instructor availability, timetable/task coordination, worklo
 ## Local development
 
 - Use the PHP version supported by the selected local stack (the integration has been exercised with XAMPP PHP 8.2.12 and MariaDB 10.4.32).
-- Configure the application database through an environment-specific `config/db.php`. Never copy local credentials into version control. For isolated Apache browser testing, the filtered copy at `/opt/lampp/htdocs/ucsc-workload-test/` uses its disposable-only bootstrap and protected credential file outside Apache; preserve those files and do not point the copy at `smart_instructor_system`.
+- Configure the application database through an environment-specific `config/db.php`, copied from `config/db.example.php`, with `DB_HOST`, `DB_PORT`, `DB_NAME`, `DB_USER` and `DB_PASS` supplied by the local PHP/Apache environment. `config/db.php` is ignored by Git. Never copy local credentials into version control. For isolated Apache browser testing, the filtered copy at `/opt/lampp/htdocs/ucsc-workload-test/` uses its disposable-only bootstrap and protected credential file outside Apache; preserve those files and do not point the copy at `smart_instructor_system`.
 - Serve only the application document root. Keep `database/`, `docs/`, `scripts/`, `tests/`, `.git`, backups and reference spreadsheets outside the Apache document root. Review `.htaccess` and server configuration before exposing a host.
 - Complete the existing user/role setup and log in with an account assigned through the application's user management interface.
 
@@ -28,7 +28,7 @@ The SQL files under `database/` are review artifacts, not part of automatic appl
 
 1. Verify the exact target server/schema, deployed schema and parent-key definitions using a separately approved read-only preflight. Never use a production credential in local tests.
 2. Take and verify a restorable backup; rehearse against an isolated clone.
-3. Review and authorize the base UCSC workload schema migration (`database/ucsc_workload_migration.sql`) separately. **It currently contains a guard that permits `smart_instructor_system`; keep it excluded from automation and deployment until a separately reviewed production guard/process is approved.** Disposable validation is not production authorization.
+3. The base UCSC workload schema migration (`database/ucsc_workload_migration.sql`) is guarded to accept only `ucsc_workload_disposable_42`. It must remain excluded from automated deployment and cannot migrate `smart_instructor_system`. Production execution requires a separately reviewed production-specific guard and approved process. Disposable validation is not production authorization.
 4. Review and authorize the timetable provenance/synchronization extension (`database/ucsc_timetable_sync_migration.sql`) only after the base schema is verified. It was validated in the disposable MariaDB schema; this does not authorize production execution.
 5. Treat `database/timetable_requirements_finalized_disposable_migration.sql` as a separate, disposable-only legacy remediation. It is not a production migration and must not be applied to another schema without a separately reviewed target-specific migration.
 6. Run the matching read-only verification scripts, compare operational row counts and constraints, then test with synthetic data in a transaction that is rolled back.

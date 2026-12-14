@@ -10,7 +10,7 @@ Milestone 4.2 drafted the migration against the repository export on `feature/uc
 | [Verifier](../database/ucsc_workload_verify.sql) | Read-only parent and legacy inventory, structural diff and definition inspection. |
 | [Rollback](../database/ucsc_workload_rollback.sql) | Executable read-only status and a commented, schema-qualified test teardown template. |
 
-**Execution restriction:** `ucsc_workload_migration.sql` currently permits the schema names `smart_instructor_system` and `ucsc_workload_disposable_42`. Despite its explicit target check, it must remain excluded from automated and deployment execution. Use only within separately authorized disposable validation. Production execution is blocked until a production-specific guard and deployment process receive separate review and approval. Disposable validation is not production authorization.
+**Execution restriction:** `ucsc_workload_migration.sql` is now guarded to accept only `ucsc_workload_disposable_42`; it cannot execute its DDL against `smart_instructor_system`. Keep it excluded from automated deployment. Production execution remains blocked until a production-specific guard and deployment process receive separate review and approval. Disposable validation is not production authorization.
 
 ## Final schema
 

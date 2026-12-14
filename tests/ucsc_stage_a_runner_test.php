@@ -33,10 +33,18 @@ $tests['temporary client credentials file is mode 0600 and removed']=static func
     if(file_exists($path)) throw new RuntimeException('Temporary client configuration was not removed.');
 };
 $tests['migration files are disposable-target guarded and finalized remediation remains separate']=static function():void {
+    $base=file_get_contents(__DIR__.'/../database/ucsc_workload_migration.sql');
     $sync=file_get_contents(__DIR__.'/../database/ucsc_timetable_sync_migration.sql');
     $legacy=file_get_contents(__DIR__.'/../database/timetable_requirements_finalized_disposable_migration.sql');
+    if(!str_contains($base,"BINARY DATABASE() <> BINARY 'ucsc_workload_disposable_42'") || str_contains($base,"DATABASE() NOT IN ('smart_instructor_system', 'ucsc_workload_disposable_42')")) throw new RuntimeException('Base migration is not restricted to the disposable target.');
     if(!str_contains($sync,"BINARY DATABASE() <> 'ucsc_workload_disposable_42'") || str_contains($sync,"'smart_instructor_system', 'ucsc_workload_disposable_42'")) throw new RuntimeException('Sync migration target guard is not exact.');
     if(!str_contains($legacy,"BINARY DATABASE() <> 'ucsc_workload_disposable_42'") || !str_contains($legacy,'ADD COLUMN finalized')) throw new RuntimeException('Separate finalized migration guard/DDL is missing.');
+};
+$tests['local database bootstrap is excluded and template has no working-schema default']=static function():void {
+    $ignore=file_get_contents(__DIR__.'/../.gitignore');
+    $config=file_get_contents(__DIR__.'/../config/config.php');
+    $template=file_get_contents(__DIR__.'/../config/db.example.php');
+    if(!str_contains($ignore,'/config/db.php') || str_contains($config,"define('DB_NAME', 'smart_instructor_system')") || !str_contains($config,"getenv('DB_NAME')") || str_contains($template,'smart_instructor_system')) throw new RuntimeException('Local database configuration is tracked or defaults to the working schema.');
 };
 $tests['runner never addresses another schema and checks constraint enforcement']=static function():void {
     $runner=file_get_contents(__DIR__.'/../scripts/ucsc_stage_a_mariadb_runner.php');
