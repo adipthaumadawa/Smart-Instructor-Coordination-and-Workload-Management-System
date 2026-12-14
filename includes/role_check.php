@@ -3,9 +3,25 @@
 require_once __DIR__ . '/../config/config.php';
 require_once __DIR__ . '/auth.php';
 require_once __DIR__ . '/settings.php';
+require_once __DIR__ . '/ucsc/WorkloadRoleAuthorization.php';
 
 function checkRole($allowedRoles, $redirect = true) {
     requireLogin();
+    $authenticatedUser = getCurrentUser();
+    if (!$authenticatedUser
+        || ($authenticatedUser['status'] ?? null) !== 'active'
+        || (int)$authenticatedUser['role_id'] !== (int)($_SESSION['role_id'] ?? 0)) {
+        $_SESSION = [];
+        if (session_status() === PHP_SESSION_ACTIVE) {
+            session_destroy();
+        }
+        if (ini_get('session.use_cookies')) {
+            $cookie = session_get_cookie_params();
+            setcookie(session_name(), '', time() - 42000, $cookie['path'], $cookie['domain'], $cookie['secure'], $cookie['httponly']);
+        }
+        header('Location: ' . app_url('auth/login.php'));
+        exit;
+    }
     if (sic_maintenance_mode() && getCurrentRoleId() !== ROLE_ADMIN) {
         http_response_code(503);
         include __DIR__ . '/maintenance.php';
@@ -40,6 +56,15 @@ function getDashboardPath($roleId) {
 
 function canPerformAction($action) {
     $role = getCurrentRoleId();
+    if (is_string($action) && UcscWorkloadRoleAuthorization::supports($action)) {
+        $policy = new UcscWorkloadRoleAuthorization([
+            'instructor' => ROLE_INSTRUCTOR,
+            'coordinator' => ROLE_COORDINATOR,
+            'chief_coordinator' => ROLE_CHIEF_COORDINATOR,
+            'director' => ROLE_DIRECTOR,
+        ]);
+        return $role !== null && $policy->allows($action, (int)$role);
+    }
     $permissions = [
         'manage_users' => [ROLE_ADMIN],
         'manage_roles' => [ROLE_ADMIN],

@@ -29,11 +29,23 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     } else {
         try {
             $pdo->beginTransaction();
-            $stmt = $pdo->prepare('SELECT id, status FROM users WHERE id = ? FOR UPDATE');
+            $stmt = $pdo->prepare('SELECT id, status, role_id FROM users WHERE id = ? FOR UPDATE');
             $stmt->execute([$targetId]);
             $target = $stmt->fetch(PDO::FETCH_ASSOC);
             if (!$target) {
                 $_SESSION['error'] = 'User not found.';
+            } elseif ($action === 'deactivate' && $target['status'] === 'active' && (int)$target['role_id'] === ROLE_ADMIN) {
+                $activeAdmins = $pdo->prepare('SELECT id FROM users WHERE role_id = ? AND status = \'active\' FOR UPDATE');
+                $activeAdmins->execute([ROLE_ADMIN]);
+                if (count($activeAdmins->fetchAll(PDO::FETCH_COLUMN)) <= 1) {
+                    $_SESSION['error'] = 'At least one active System Administrator must remain.';
+                } else {
+                    $stmt = $pdo->prepare("UPDATE users SET status = 'inactive' WHERE id = ?");
+                    $stmt->execute([$targetId]);
+                    $stmt = $pdo->prepare("UPDATE instructors SET status = 'inactive' WHERE user_id = ?");
+                    $stmt->execute([$targetId]);
+                    $_SESSION['success'] = 'User deactivated successfully. The account remains in the list.';
+                }
             } elseif ($action === 'deactivate' && $target['status'] === 'active') {
                 $stmt = $pdo->prepare("UPDATE users SET status = 'inactive' WHERE id = ?");
                 $stmt->execute([$targetId]);

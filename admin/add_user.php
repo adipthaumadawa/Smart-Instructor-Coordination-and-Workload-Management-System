@@ -8,12 +8,20 @@ require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/dashboard_ui.php';
 checkRole(ROLE_ADMIN);
 
+if (empty($_SESSION['admin_user_form_csrf'])) {
+    $_SESSION['admin_user_form_csrf'] = bin2hex(random_bytes(32));
+}
+
 function sic_next_employee_id(PDO $pdo): string {
     $last = (int)$pdo->query("SELECT COALESCE(MAX(CAST(SUBSTRING(employee_id, 4) AS UNSIGNED)), 0) FROM instructors WHERE employee_id REGEXP '^EMP[0-9]+$'")->fetchColumn();
     return 'EMP' . str_pad((string)($last + 1), 3, '0', STR_PAD_LEFT);
 }
 
 $error = '';
+$csrfValid = hash_equals($_SESSION['admin_user_form_csrf'], (string)($_POST['csrf'] ?? ''));
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$csrfValid) {
+    $error = 'The form expired. Reload this page and try again.';
+}
 $existingUserId = 0;
 $roles = $departments = $streams = [];
 $generatedEmployeeId = '';
@@ -120,6 +128,7 @@ include __DIR__ . '/../includes/header.php';
 <div class="page-toolbar"><div><h1>Add New User</h1><p>Create an account and enter instructor details on this page.</p></div><a href="<?= app_url('admin/users.php') ?>" class="btn btn-outline-primary">Back to Users</a></div>
 <?php if ($error): ?><div class="alert alert-danger"><?= htmlspecialchars($error) ?><?php if ($existingUserId > 0): ?> <a href="<?= app_url('admin/edit_user.php?id=' . $existingUserId) ?>" class="alert-link">Edit existing user</a><?php endif; ?></div><?php endif; ?>
 <form method="POST" action="">
+  <input type="hidden" name="csrf" value="<?= htmlspecialchars($_SESSION['admin_user_form_csrf'], ENT_QUOTES, 'UTF-8') ?>">
   <div class="card admin-form-card mb-4"><div class="card-header admin-form-header"><div><h5>User Information</h5><p>Fields marked with * are required.</p></div></div><div class="card-body"><div class="row g-4">
     <div class="col-lg-6"><label class="form-label" for="full_name">Full Name *</label><input id="full_name" name="full_name" class="form-control" required maxlength="150" value="<?= htmlspecialchars($_POST['full_name'] ?? '') ?>"></div>
     <div class="col-lg-6"><label class="form-label" for="username">Username *</label><input id="username" name="username" class="form-control" required maxlength="50" value="<?= htmlspecialchars($_POST['username'] ?? '') ?>"></div>

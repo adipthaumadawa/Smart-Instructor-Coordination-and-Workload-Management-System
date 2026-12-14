@@ -12,6 +12,10 @@ require_once __DIR__ . '/../includes/dashboard_ui.php';
 
 checkRole(ROLE_ADMIN);
 
+if (empty($_SESSION['admin_user_form_csrf'])) {
+    $_SESSION['admin_user_form_csrf'] = bin2hex(random_bytes(32));
+}
+
 function sic_next_edit_employee_id(PDO $pdo): string
 {
     $number = (int)$pdo->query("SELECT COALESCE(MAX(CAST(SUBSTRING(employee_id, 4) AS UNSIGNED)), 0) FROM instructors WHERE employee_id REGEXP '^EMP[0-9]+$'")->fetchColumn();
@@ -37,6 +41,10 @@ $stmt = $pdo->prepare('SELECT * FROM instructors WHERE user_id = ?');
 $stmt->execute([$userId]);
 $instructorProfile = $stmt->fetch(PDO::FETCH_ASSOC);
 $error = '';
+$csrfValid = hash_equals($_SESSION['admin_user_form_csrf'], (string)($_POST['csrf'] ?? ''));
+if ($_SERVER['REQUEST_METHOD'] === 'POST' && !$csrfValid) {
+    $error = 'The form expired. Reload this page and try again.';
+}
 
 try {
     $roles = $pdo->query('SELECT id, role_name FROM roles ORDER BY role_name')->fetchAll(PDO::FETCH_ASSOC);
@@ -57,6 +65,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $error === '') {
     $phone = trim(sanitize($_POST['phone'] ?? ''));
     $roleId = (int)($_POST['role_id'] ?? 0);
     $status = sanitize($_POST['status'] ?? 'active');
+    $newPassword = (string)($_POST['new_password'] ?? '');
+    $confirmPassword = (string)($_POST['confirm_password'] ?? '');
     $departmentId = (int)($_POST['department_id'] ?? 0);
     $streamId = (int)($_POST['academic_stream_id'] ?? 0);
     $hours = trim((string)($_POST['max_weekly_hours'] ?? '40.00'));
@@ -68,6 +78,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $error === '') {
         $error = 'Please enter a valid email address.';
     } elseif (!in_array($status, ['active', 'inactive', 'suspended'], true)) {
         $error = 'Invalid account status.';
+    } elseif ($newPassword !== '' && strlen($newPassword) < sic_password_min_length()) {
+        $error = 'New password must be at least ' . sic_password_min_length() . ' characters.';
+    } elseif ($newPassword !== $confirmPassword) {
+        $error = 'New password and confirmation do not match.';
+    } elseif ($userId === (int)($_SESSION['user_id'] ?? 0) && ($roleId !== ROLE_ADMIN || $status !== 'active')) {
+        $error = 'You cannot remove Administrator access from your own account.';
     } elseif ($isInstructor && ($departmentId <= 0 || $streamId <= 0)) {
         $error = 'Please select department and academic stream.';
     } elseif ($isInstructor && (!is_numeric($hours) || (float)$hours < 1 || (float)$hours > 80)) {
@@ -97,8 +113,19 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && $error === '') {
                     }
                 }
                 $pdo->beginTransaction();
+                if ((int)$user['role_id'] === ROLE_ADMIN && $user['status'] === 'active' && ($roleId !== ROLE_ADMIN || $status !== 'active')) {
+                    $activeAdmins = $pdo->prepare('SELECT id FROM users WHERE role_id = ? AND status = \'active\' FOR UPDATE');
+                    $activeAdmins->execute([ROLE_ADMIN]);
+                    if (count($activeAdmins->fetchAll(PDO::FETCH_COLUMN)) <= 1) {
+                        throw new RuntimeException('At least one active System Administrator must remain.');
+                    }
+                }
                 $updateUser = $pdo->prepare('UPDATE users SET full_name = ?, username = ?, email = ?, role_id = ?, status = ?, phone = ? WHERE id = ?');
                 $updateUser->execute([$fullName, $username, $email, $roleId, $status, $phone, $userId]);
+                if ($newPassword !== '') {
+                    $updatePassword = $pdo->prepare('UPDATE users SET password = ? WHERE id = ?');
+                    $updatePassword->execute([password_hash($newPassword, PASSWORD_DEFAULT), $userId]);
+                }
 
                 if ($isInstructor) {
                     $parts = preg_split('/\s+/', $fullName, 2);
@@ -161,6 +188,7 @@ include __DIR__ . '/../includes/header.php';
     <div class="alert alert-danger d-flex align-items-center gap-2"><span class="ui-dot" aria-hidden="true"></span><span><?= htmlspecialchars($error) ?></span></div>
 <?php endif; ?>
 <form method="POST" action="">
+    <input type="hidden" name="csrf" value="<?= htmlspecialchars($_SESSION['admin_user_form_csrf'], ENT_QUOTES, 'UTF-8') ?>">
     <div class="card admin-form-card mb-4">
         <div class="card-header admin-form-header"><div><h5>User Information</h5><p>Edit the selected user details carefully.</p></div></div>
         <div class="card-body"><div class="row g-4">
@@ -170,6 +198,14 @@ include __DIR__ . '/../includes/header.php';
             <div class="col-lg-6"><label class="form-label" for="phone">Phone Number</label><input id="phone" type="text" name="phone" class="form-control" maxlength="20" value="<?= htmlspecialchars($_POST['phone'] ?? ($user['phone'] ?? '')) ?>"></div>
             <div class="col-lg-6"><label class="form-label" for="role_id">Role <span class="text-danger">*</span></label><select id="role_id" name="role_id" class="form-select" required><?php $selectedRole = (int)($_POST['role_id'] ?? $user['role_id']); foreach ($roles as $role): ?><option value="<?= (int)$role['id'] ?>" <?= $selectedRole === (int)$role['id'] ? 'selected' : '' ?>><?= htmlspecialchars(ucwords(str_replace('_', ' ', $role['role_name']))) ?></option><?php endforeach; ?></select></div>
             <div class="col-lg-6"><label class="form-label" for="status">Account Status</label><select id="status" name="status" class="form-select"><?php $selectedStatus = $_POST['status'] ?? $user['status']; foreach (['active' => 'Active', 'inactive' => 'Inactive', 'suspended' => 'Suspended'] as $value => $label): ?><option value="<?= $value ?>" <?= $selectedStatus === $value ? 'selected' : '' ?>><?= $label ?></option><?php endforeach; ?></select></div>
+        </div></div>
+    </div>
+
+    <div class="card admin-form-card mb-4">
+        <div class="card-header admin-form-header"><div><h5>Set or Reset Password</h5><p>Leave both fields blank to keep the current password.</p></div></div>
+        <div class="card-body"><div class="row g-4">
+            <div class="col-lg-6"><label class="form-label" for="new_password">New Password</label><input id="new_password" type="password" name="new_password" class="form-control" minlength="<?= sic_password_min_length() ?>" autocomplete="new-password"><div class="form-text">Minimum <?= sic_password_min_length() ?> characters.</div></div>
+            <div class="col-lg-6"><label class="form-label" for="confirm_password">Confirm New Password</label><input id="confirm_password" type="password" name="confirm_password" class="form-control" minlength="<?= sic_password_min_length() ?>" autocomplete="new-password"></div>
         </div></div>
     </div>
 
