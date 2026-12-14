@@ -51,7 +51,7 @@ include __DIR__ . '/../includes/header.php';
             <div class="page-toolbar">
                 <div>
                     <h1>Smart Instructor Suggestions</h1>
-                    <p>Find the best available instructor for a task, ranked by current workload.</p>
+                    <p>Find operationally eligible instructors ranked by recent operational task hours.</p>
                 </div>
             </div>
 
@@ -111,7 +111,7 @@ include __DIR__ . '/../includes/header.php';
                 <div class="card">
                     <div class="card-header">
                         <h5>Recommended Instructors</h5>
-                        <span class="text-muted small">Sorted by lowest workload</span>
+                        <span class="text-muted small">Operational ranking: lowest recent task hours after eligibility, leave, timetable, and task-conflict checks. UCSC academic ranking is not enabled for this coordinator capability.</span>
                     </div>
                     <div class="card-body">
                         <div class="table-responsive">

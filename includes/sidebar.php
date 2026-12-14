@@ -43,6 +43,8 @@ if (!function_exists('sidebar_link')) {
         echo '<p class="sidebar-label">Overview &amp; Allocations</p>';
         sidebar_link('chief_coordinator/allocations.php', 'Allocations', 'users', $currentPage);
         sidebar_link('chief_coordinator/workload_monitoring.php', 'Workload Monitoring', 'chart-column', $currentPage);
+        sidebar_link('chief_coordinator/academic_workload.php', 'UCSC Academic Workload', 'chart-column', $currentPage);
+        sidebar_link('chief_coordinator/academic_roster.php', 'Academic Roster Review', 'users', $currentPage);
         sidebar_link('chief_coordinator/lecture_hall_booking.php', 'Lecture Hall Booking', 'door', $currentPage);
 
         echo '<p class="sidebar-label">Coordination &amp; Records</p>';
@@ -70,6 +72,7 @@ if (!function_exists('sidebar_link')) {
         sidebar_link('coordinator/availability.php', 'Availability', 'calendar', $currentPage);
         echo '<p class="sidebar-label">Tasks &amp; Coordination</p>';
         sidebar_link('coordinator/timetable_requirements.php', 'Timetable Requirements', 'calendar', $currentPage);
+        sidebar_link('coordinator/academic_mapping.php', 'Academic Workload Mapping', 'chart-column', $currentPage);
         sidebar_link('coordinator/additional_tasks.php', 'Additional Tasks', 'square-pen', $currentPage);
         sidebar_link('coordinator/smart_suggestions.php', 'Smart Suggestions', 'search', $currentPage);
         sidebar_link('coordinator/replacements.php', 'Replacement Requests', 'user-check', $currentPage);
@@ -113,6 +116,11 @@ if (!function_exists('sidebar_link')) {
         sidebar_link('project_coordinator/panels.php', 'Panel Assignments', 'user-check', $currentPage);
         echo '<p class="sidebar-label">Account</p>';
         sidebar_link('project_coordinator/setting.php', 'Settings', 'settings', $currentPage);
+      }
+
+      if ($currentRole === ROLE_DIRECTOR) {
+        echo '<p class="sidebar-label">Academic Workload</p>';
+        sidebar_link('director/academic_workload.php', 'UCSC Workload Distribution', 'chart-column', $currentPage);
       }
       ?>
     </ul>

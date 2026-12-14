@@ -12,6 +12,7 @@ require_once __DIR__ . '/../config/db.php';
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/role_check.php';
 require_once __DIR__ . '/../includes/functions.php';
+require_once __DIR__ . '/../includes/ucsc/TimetableSyncRepository.php';
 
 checkRole(ROLE_NON_ACADEMIC);
 
@@ -93,6 +94,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_semester'])) {
             if ($requirementIds) {
                 $deleteRequirement = $pdo->prepare("DELETE FROM timetable_requirements WHERE id = ?");
                 foreach ($requirementIds as $requirementId) {
+                    record_timetable_academic_divergence($pdo,(string)$requirementId,'requirement_deleted',
+                        ['requirement_id'=>(int)$requirementId,'semester'=>$previousSemester],['deleted'=>true,'active_semester'=>$newSemester]);
                     $deleteRequirement->execute([(int)$requirementId]);
                 }
             }
@@ -166,6 +169,8 @@ function sync_timetable_requirement(
     $studentYearInt = ctype_digit($studentYear) ? (int)$studentYear : null;
 
     if ($existingRequirementId) {
+        record_timetable_academic_divergence($pdo,(string)$existingRequirementId,'requirement_updated',
+            ['requirement_id'=>$existingRequirementId],['semester'=>$semester,'day'=>$dayName,'start'=>$startTime,'end'=>$endTime]);
         $pdo->prepare("
             UPDATE timetable_requirements
             SET day_of_week = ?, start_time = ?, end_time = ?, subject = ?,
@@ -193,6 +198,15 @@ function sync_timetable_requirement(
     ]);
 
     return (int)$pdo->lastInsertId();
+}
+
+/** Record linked timetable changes without synchronizing or altering allocations. */
+function record_timetable_academic_divergence(PDO $pdo,string $requirementId,string $action,array $before,array $after): void
+{
+    if (!$pdo->inTransaction()) throw new RuntimeException('Academic divergence audit requires the caller transaction.');
+    (new UcscTimetableSyncRepository($pdo))->recordOperationalDivergence(
+        $requirementId,(int)($_SESSION['user_id']??0),$action,$before,$after
+    );
 }
 
 
@@ -379,6 +393,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['delete_timetable'])) 
         $delete->execute([$timetableId]);
 
         if (!empty($record['requirement_id'])) {
+            record_timetable_academic_divergence($pdo,(string)$record['requirement_id'],'requirement_deleted',
+                ['requirement_id'=>(int)$record['requirement_id'],'timetable_id'=>$timetableId],['deleted'=>true]);
             $pdo->prepare("DELETE FROM timetable_requirements WHERE id = ?")
                 ->execute([(int)$record['requirement_id']]);
         }

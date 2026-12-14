@@ -1,0 +1,18 @@
+Options -Indexes
+
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    # The XAMPP htdocs entry currently points at the repository root. Keep
+    # implementation, migration, test, reference, and documentation paths
+    # unreachable over HTTP while application routes remain available.
+    # Profile settings is the one intentionally routed user-facing page under
+    # includes/; allow it without exposing the rest of the implementation.
+    RewriteRule ^includes/profile\.php$ - [END,NC]
+    RewriteRule ^(?:\.git|config|database|docs|references|scripts|tests|includes|vendor)(?:/|$) - [F,END,NC]
+</IfModule>
+
+<IfModule mod_authz_core.c>
+    <FilesMatch "(?i)(^\.|\.(?:sql|xlsx|zip|md|py|pyc|log|cnf|ini|bak|old)$)">
+        Require all denied
+    </FilesMatch>
+</IfModule>

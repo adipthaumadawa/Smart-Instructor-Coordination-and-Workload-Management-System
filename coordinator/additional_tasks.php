@@ -2056,7 +2056,7 @@ function taskFieldValue(
             </h5>
 
             <span class="text-muted small">
-                Sorted by lowest workload
+                Sorted by lowest recent operational task hours
             </span>
 
         </div>

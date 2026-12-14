@@ -234,6 +234,7 @@ function getSmartSuggestions($taskTypeId, $date, $startTime, $endTime, $streamId
             'stream' => $instructor['stream_name'],
             'department' => $instructor['dept_name'],
             'current_workload' => round($instructor['recent_workload'], 1),
+            'ranking_basis' => 'operational_recent_task_hours',
             'designation' => $instructor['designation']
         ];
         

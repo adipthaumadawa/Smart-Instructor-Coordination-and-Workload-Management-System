@@ -9,7 +9,9 @@ require_once __DIR__ . '/settings.php';
 
 ini_set('session.cookie_httponly', 1);
 ini_set('session.use_only_cookies', 1);
-ini_set('session.cookie_secure', 0); // XAMPP HTTP. Set to 1 in HTTPS production.
+$requestIsHttps = (!empty($_SERVER['HTTPS']) && $_SERVER['HTTPS'] !== 'off')
+    || (int)($_SERVER['SERVER_PORT'] ?? 80) === 443;
+ini_set('session.cookie_secure', $requestIsHttps ? '1' : '0');
 
 if (session_status() === PHP_SESSION_NONE) {
     session_start();

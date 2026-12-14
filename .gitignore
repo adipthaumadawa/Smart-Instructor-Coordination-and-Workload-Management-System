@@ -1,0 +1,7 @@
+references/
+__pycache__/
+*.py[cod]
+/.env
+/.env.*
+!/config/.env.example
+/config/db.php

@@ -19,6 +19,9 @@ sic_render_instructor_dashboard(
     app_url('instructor/replacement_request.php'),
     'Request Replacement'
 );
+?>
+<div class="alert alert-info mt-3"><strong>Academic semester workload</strong> is a separate published measurement from operational weekly workload. <a href="<?= htmlspecialchars(app_url('instructor/workload.php'),ENT_QUOTES,'UTF-8') ?>">View your workload</a>.</div>
+<?php
 
 include __DIR__ . '/../includes/footer.php';
 ?>
