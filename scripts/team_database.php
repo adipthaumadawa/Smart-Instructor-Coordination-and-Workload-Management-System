@@ -94,8 +94,8 @@ function baseline(PDO $p): array {
 
 function teamDatabase(array $argv): void {
     [,$mode,$db,$user,$confirm]=array_pad($argv,5,'');
-    ensure(in_array($mode,['check','backup','upgrade','install'],true) && $user!=='',
-        'Usage: php scripts/team_database.php check|backup|upgrade DB ADMIN [upgrade-DB] or install new ADMIN');
+    ensure(in_array($mode,['check','backup','upgrade','install','first-admin'],true) && $user!=='',
+        'Usage: php scripts/team_database.php first-admin|check|backup|upgrade DB ADMIN [upgrade-DB] or install new ADMIN');
     validateTarget($db);
     localEndpoint();
     $install=$mode==='install';
@@ -118,6 +118,23 @@ function teamDatabase(array $argv): void {
     }
     verifyWorkingInventory($admin,$db);
     ensure(!$admin->query('SHOW TRIGGERS')->fetch(),'Triggers require review');
+    if ($mode==='first-admin') {
+        ensure(!plan($admin),'Complete the schema before creating the first administrator');
+        verifyLinks($admin);
+        $seeds=['academic_streams'=>3,'departments'=>1,'lecture_rooms'=>6,'roles'=>7,
+            'system_settings'=>15,'task_types'=>6,'timetable_settings'=>1];
+        foreach (contract() as $table=>$expected) {
+            $ddl=$admin->query("SHOW CREATE TABLE `$table`")->fetchColumn(1);
+            ensure(definitions(explode("\n",$ddl))===definitions($expected),"Unexpected definition for $table");
+            ensure((int)$admin->query("SELECT COUNT(*) FROM `$table`")->fetchColumn()===($seeds[$table]??0),
+                "Expected a fresh installation. Check $table");
+        }
+        ensure($admin->query('SELECT role_name FROM roles WHERE id=1')->fetchColumn()==='System Administrator',
+            'Unexpected administrator role');
+        createFirstAdmin($admin,...firstAdminInput());
+        echo "First administrator created in $db. Sign in with the supplied email.\n";
+        return;
+    }
     if ($mode==='backup') {
         backupDatabase($db,$user,$secret);
         return;

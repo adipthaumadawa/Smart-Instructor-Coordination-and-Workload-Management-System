@@ -18,6 +18,7 @@ __pycache__/
 *.bak
 *.sql
 !/database/smart_instructor_system.sql
+!/database/smart_instructor_system_full.sql
 !/database/*_migration.sql
 !/database/*_rollback.sql
 !/database/*_verify.sql
