@@ -20,13 +20,7 @@ checkRole(ROLE_NON_ACADEMIC);
    PERSISTENT ACTIVE SEMESTER SETTING
    Stored in the database so it remains selected after logout.
 ============================================================ */
-$pdo->exec("
-    CREATE TABLE IF NOT EXISTS timetable_settings (
-        id INT PRIMARY KEY,
-        active_semester VARCHAR(20) DEFAULT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
-");
-$pdo->exec("INSERT IGNORE INTO timetable_settings (id, active_semester) VALUES (1, NULL)");
+// The installer/migration owns the schema. Normal web requests need no DDL privileges.
 $activeSemester = (string)($pdo->query("SELECT active_semester FROM timetable_settings WHERE id = 1")->fetchColumn() ?: '');
 
 $pageTitle = "Timetable Management";
@@ -73,6 +67,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['change_semester'])) {
 
     try {
         $pdo->beginTransaction();
+        $pdo->exec("INSERT IGNORE INTO timetable_settings (id, active_semester) VALUES (1, NULL)");
         $lock = $pdo->query("SELECT active_semester FROM timetable_settings WHERE id = 1 FOR UPDATE");
         $previousSemester = (string)($lock->fetchColumn() ?: '');
 

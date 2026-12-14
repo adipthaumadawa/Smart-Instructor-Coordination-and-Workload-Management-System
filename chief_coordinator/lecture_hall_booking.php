@@ -82,7 +82,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     FROM lecture_hall_bookings
                     WHERE room_id = ?
                       AND booking_date = ?
-                      AND status = 'Booked'
+                      AND status IN ('Confirmed', 'Pending')
                       AND start_time < ?
                       AND end_time > ?
                     LIMIT 1
@@ -106,7 +106,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                      */
                     $roomStmt = $pdo->prepare("
                         SELECT capacity
-                        FROM lecture_halls
+                        FROM lecture_rooms
                         WHERE id = ?
                         LIMIT 1
                     ");
@@ -129,7 +129,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                             INSERT INTO lecture_hall_bookings
                             (
                                 room_id,
-                                booked_by,
+                                booked_by_user_id,
                                 booking_date,
                                 start_time,
                                 end_time,
@@ -139,7 +139,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                                 status,
                                 created_at
                             )
-                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Booked', NOW())
+                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'Confirmed', NOW())
                         ");
 
                         $insertStmt->execute([
@@ -190,8 +190,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                     UPDATE lecture_hall_bookings
                     SET status = 'Cancelled'
                     WHERE id = ?
-                      AND booked_by = ?
-                      AND status = 'Booked'
+                      AND booked_by_user_id = ?
+                      AND status = 'Confirmed'
                 ");
 
                 $cancelStmt->execute([
@@ -259,7 +259,7 @@ if (
                     lh.room_type,
                     lh.capacity,
                     lh.location
-                FROM lecture_halls lh
+                FROM lecture_rooms lh
                 WHERE lh.status = 'Available'
                   AND lh.capacity >= ?
             ";
@@ -278,7 +278,7 @@ if (
                     FROM lecture_hall_bookings lhb
                     WHERE lhb.room_id = lh.id
                       AND lhb.booking_date = ?
-                      AND lhb.status = 'Booked'
+                      AND lhb.status IN ('Confirmed', 'Pending')
                       AND lhb.start_time < ?
                       AND lhb.end_time > ?
                 )
@@ -319,7 +319,7 @@ try {
             room_type,
             capacity,
             location
-        FROM lecture_halls
+        FROM lecture_rooms
         WHERE status = 'Available'
         ORDER BY room_name ASC
     ");
@@ -356,10 +356,10 @@ try {
             lh.room_type,
             lh.location
         FROM lecture_hall_bookings lhb
-        JOIN lecture_halls lh
+        JOIN lecture_rooms lh
             ON lhb.room_id = lh.id
-        WHERE lhb.booked_by = ?
-          AND lhb.status = 'Booked'
+        WHERE lhb.booked_by_user_id = ?
+          AND lhb.status = 'Confirmed'
         ORDER BY
             lhb.booking_date ASC,
             lhb.start_time ASC
@@ -923,7 +923,7 @@ include __DIR__ . '/../includes/header.php';
 
                                 <td data-label="Capacity">
 
-                                    <?= (int)$booking['required_capacity'] ?>
+                                    <?= $booking['required_capacity'] === null ? '—' : (int)$booking['required_capacity'] ?>
 
                                 </td>
 

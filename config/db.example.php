@@ -8,14 +8,16 @@ declare(strict_types=1);
 
 require_once __DIR__ . '/config.php';
 
-if (DB_HOST === '' || DB_NAME === '' || DB_USER === '') {
+$socket = (string)getenv('DB_SOCKET');
+if (($socket === '' && DB_HOST === '') || DB_NAME === '' || DB_USER === '') {
     http_response_code(503);
     throw new RuntimeException('Database environment configuration is incomplete.');
 }
 
 try {
+    $endpoint = $socket === '' ? 'host=' . DB_HOST . ';port=' . DB_PORT : 'unix_socket=' . $socket;
     $pdo = new PDO(
-        'mysql:host=' . DB_HOST . ';port=' . DB_PORT . ';dbname=' . DB_NAME . ';charset=' . DB_CHARSET,
+        'mysql:' . $endpoint . ';dbname=' . DB_NAME . ';charset=' . DB_CHARSET,
         DB_USER,
         DB_PASS,
         [

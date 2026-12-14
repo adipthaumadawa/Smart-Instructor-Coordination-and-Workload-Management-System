@@ -1,39 +1,6 @@
--- ================================================================
--- SMART INSTRUCTOR SYSTEM
--- STARTUP / INITIAL DATABASE
--- ================================================================
--- Purpose:
---   Clean first-time installation for the complete merged system.
---
--- Includes:
---   * Complete merged schema from all 3 member databases
---   * All indexes, AUTO_INCREMENT definitions and foreign keys
---   * Required master/lookup data
---   * One initial System Administrator account
---
--- Excludes:
---   * Historical activity logs
---   * Old attendance/leave records
---   * Old timetable assignments
---   * Old notifications/emails
---   * Old test/sample transactions
---   * information_schema.sql (MariaDB system metadata)
---
--- IMPORTANT:
---   This script DROPS and recreates `smart_instructor_system`.
---   Use it for a fresh project setup, not on a live database.
--- ================================================================
-
-SET SQL_MODE = 'NO_AUTO_VALUE_ON_ZERO';
-SET FOREIGN_KEY_CHECKS = 0;
-
-DROP DATABASE IF EXISTS `smart_instructor_system`;
-CREATE DATABASE `smart_instructor_system`
-  CHARACTER SET utf8mb4
-  COLLATE utf8mb4_unicode_ci;
-USE `smart_instructor_system`;
-
-SET FOREIGN_KEY_CHECKS = 1;
+-- Clean-install input for scripts/unified_migration.php only.
+-- Run install on a new empty database. Never import this file as an upgrade.
+-- The runner adds the remaining schema and prompts for the first administrator.
 
 CREATE TABLE `academic_streams` (
   `id` int(11) NOT NULL,
@@ -574,10 +541,6 @@ INSERT INTO `task_types` (`id`, `name`, `description`, `weight`, `is_presentatio
 (4, 'Presentation Panel', 'Final year project presentation panel', 0.00, 1, '2026-08-19 02:55:56'),
 (5, 'Additional Duty', 'Extra administrative or coordination duty', 1.00, 0, '2026-08-19 02:55:56'),
 (6, 'Meeting', 'Department or committee meeting', 0.50, 0, '2026-08-19 02:55:56');
-
-INSERT INTO `users`
-(`id`, `username`, `email`, `password`, `full_name`, `role_id`, `status`, `phone`, `avatar_url`, `created_at`, `updated_at`) VALUES
-(1, 'admin', 'admin@example.com', '$2y$10$V1Z.iCP7W4e4rsKwP232V.xPO5bgM3GVOFeAXp2bKPJIwTX5RYrdm', 'System Administrator', 1, 'active', NULL, NULL, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP);
 
 -- FOREIGN KEY CONSTRAINTS
 --
