@@ -30,6 +30,7 @@ require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/role_check.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/dashboard_ui.php';
+require_once __DIR__ . '/../includes/ucsc/TimetableSyncRepository.php';
 require_once __DIR__ . '/../config/db.php';
 
 checkRole(ROLE_COORDINATOR);
@@ -105,9 +106,20 @@ function timeSortRequirements(array &$requirements): void
 
 function flashAndRedirect(string $message): void
 {
+    global $pdo;
+    if ($pdo instanceof PDO && $pdo->inTransaction()) $pdo->commit();
     $_SESSION['flash_coord_msg'] = $message;
     header('Location: timetable_requirements.php');
     exit;
+}
+
+function record_coordinator_academic_divergence(int $requirementId,string $action,array $before,array $after): void
+{
+    global $pdo;
+    if (!$pdo instanceof PDO || !$pdo->inTransaction()) throw new RuntimeException('Timetable audit requires the active operation transaction.');
+    (new UcscTimetableSyncRepository($pdo))->recordOperationalDivergence(
+        (string)$requirementId,(int)($_SESSION['user_id']??0),$action,$before,$after
+    );
 }
 
 /* -------------------------------------------------------------
@@ -120,6 +132,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     /* Remove one instructor from a pending allocation. */
     if ($action === 'remove_slot') {
         $slotId = (int)($_POST['slot_id'] ?? 0);
+        $pdo->beginTransaction();
 
         $reqStmt = $pdo->prepare("SELECT requirement_id FROM timetable_slots WHERE id = ?");
         $reqStmt->execute([$slotId]);
@@ -127,6 +140,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($row) {
             $pdo->prepare("DELETE FROM timetable_slots WHERE id = ?")->execute([$slotId]);
+            if (!empty($row['requirement_id'])) record_coordinator_academic_divergence((int)$row['requirement_id'],'instructor_removed',['slot_id'=>$slotId],['removed'=>true]);
             logActivity(
                 $_SESSION['user_id'],
                 'Timetable Assignment Removed',
@@ -166,6 +180,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flashAndRedirect('This allocation is already completed. Click Update first to reopen it.');
         }
 
+        $pdo->beginTransaction();
+
         $insertStmt = $pdo->prepare("
             INSERT INTO timetable_slots
                 (instructor_id, requirement_id, day_of_week, start_time, end_time,
@@ -175,6 +191,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $assignedCount = 0;
         $skippedCount = 0;
+        $addedInstructorIds = [];
 
         foreach ($instructorIds as $instructorId) {
             $alreadyIn = $pdo->prepare(
@@ -208,9 +225,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
 
             $assignedCount++;
+            $addedInstructorIds[]=$instructorId;
         }
 
         refreshRequirementStatus($requirementId);
+
+        if ($assignedCount>0) record_coordinator_academic_divergence($requirementId,'instructor_assigned',[],['assigned_instructor_ids'=>$addedInstructorIds,'added_count'=>$assignedCount]);
 
         if ($assignedCount > 0) {
             logActivity(
@@ -247,7 +267,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flashAndRedirect('This allocation is already completed. Click Update first to reopen it.');
         }
 
+        $pdo->beginTransaction();
         $filled = autoAssignTimetableRequirement($requirementId);
+        if ($filled>0) record_coordinator_academic_divergence($requirementId,'autofill',[],['added_count'=>$filled]);
         flashAndRedirect(
             $filled > 0
                 ? "Auto-Assign added $filled instructor(s)."
@@ -264,8 +286,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $filled = (int)$countStmt->fetch()['c'];
 
         if ($filled > 0) {
+            $pdo->beginTransaction();
             $pdo->prepare("UPDATE timetable_requirements SET finalized = 1 WHERE id = ?")
                 ->execute([$requirementId]);
+            record_coordinator_academic_divergence($requirementId,'requirement_finalized',[],['finalized'=>true,'assigned_count'=>$filled]);
 
             logActivity(
                 $_SESSION['user_id'],
@@ -283,8 +307,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'reopen_requirement') {
         $requirementId = (int)($_POST['requirement_id'] ?? 0);
 
+        $pdo->beginTransaction();
         $pdo->prepare("UPDATE timetable_requirements SET finalized = 0 WHERE id = ?")
             ->execute([$requirementId]);
+        record_coordinator_academic_divergence($requirementId,'requirement_reopened',['finalized'=>true],['finalized'=>false]);
 
         logActivity(
             $_SESSION['user_id'],
@@ -299,9 +325,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'delete_requirement') {
         $requirementId = (int)($_POST['requirement_id'] ?? 0);
 
+        $pdo->beginTransaction();
         $reqStmt = $pdo->prepare("SELECT subject FROM timetable_requirements WHERE id = ?");
         $reqStmt->execute([$requirementId]);
         $subject = $reqStmt->fetchColumn();
+
+        record_coordinator_academic_divergence($requirementId,'requirement_deleted',['subject'=>$subject===false?null:$subject],['deleted'=>true]);
 
         $pdo->prepare("DELETE FROM timetable_requirements WHERE id = ?")
             ->execute([$requirementId]);
@@ -324,6 +353,9 @@ if (!empty($_SESSION['flash_coord_msg'])) {
     $flashMsg = $_SESSION['flash_coord_msg'];
     unset($_SESSION['flash_coord_msg']);
 }
+?>
+<div class="alert alert-info">Operational timetable changes do not silently rewrite academic records. After assignment, removal, replacement, edit, or deletion, <a href="<?= htmlspecialchars(app_url('coordinator/academic_mapping.php'),ENT_QUOTES,'UTF-8') ?>">review draft academic mappings</a> and use the explicit reconciliation preview and synchronization action where authorized. Published history and unsupported allocations are preserved.</div>
+<?php
 
 /* -------------------------------------------------------------
  * Load requirements and assigned instructors.

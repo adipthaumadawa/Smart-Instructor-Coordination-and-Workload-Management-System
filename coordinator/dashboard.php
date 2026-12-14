@@ -19,6 +19,10 @@ sic_render_dashboard(
     app_url('coordinator/additional_tasks.php'),
     'New Task'
 );
+?>
+<div class="alert alert-info mt-3"><strong>Academic workload mapping</strong> is managed separately from operational timetable edits. Changes are reconciled only through an explicit draft mapping action. <a href="<?= htmlspecialchars(app_url('coordinator/academic_mapping.php'),ENT_QUOTES,'UTF-8') ?>">Open academic mapping</a>.</div>
+<div class="alert alert-secondary">Smart suggestions continue to rank by operational workload after existing availability, eligibility, leave and conflict checks. Academic ranking is unavailable to this role under the approved distribution permissions.</div>
+<?php
 
 include __DIR__ . '/../includes/footer.php';
 ?>

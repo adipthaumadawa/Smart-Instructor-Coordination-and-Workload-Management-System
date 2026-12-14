@@ -18,6 +18,9 @@ sic_render_dashboard(
     app_url('chief_coordinator/reports.php'),
     "View Reports"
 );
+?>
+<div class="alert alert-info mt-3">UCSC academic workload is a published semester measure, separate from weekly operational workload. <a href="<?= htmlspecialchars(app_url('chief_coordinator/academic_workload.php'),ENT_QUOTES,'UTF-8') ?>">View a published distribution</a> · <a href="<?= htmlspecialchars(app_url('chief_coordinator/academic_roster.php'),ENT_QUOTES,'UTF-8') ?>">Review draft roster coverage</a>.</div>
+<?php
 
 include __DIR__ . '/../includes/footer.php';
 ?>

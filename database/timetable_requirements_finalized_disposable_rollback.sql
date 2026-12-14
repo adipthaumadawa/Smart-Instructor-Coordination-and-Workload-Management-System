@@ -1,0 +1,11 @@
+-- Data-preserving operational rollback is application-level disablement.
+-- This file intentionally contains no executable teardown SQL.
+-- Keep the finalized column during normal rollback; removing it would break
+-- coordinator timetable workflows and is not part of academic feature disablement.
+--
+-- Any future destructive disposable-only teardown requires a fresh reviewed
+-- backup and explicit approval. The reviewed statement would be:
+--   ALTER TABLE timetable_requirements DROP COLUMN finalized;
+-- It may only be considered after independently verifying the exact disposable
+-- target, checking dependent application release state, and confirming that no
+-- workflow relies on finalized. Never execute against smart_instructor_system.

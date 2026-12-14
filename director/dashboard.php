@@ -31,6 +31,7 @@ include __DIR__ . '/../includes/header.php';
         ""
     );
     ?>
+    <div class="alert alert-info mt-3">UCSC academic workload is a published semester measure, separate from operational weekly workload. <a href="<?= htmlspecialchars(app_url('director/academic_workload.php'),ENT_QUOTES,'UTF-8') ?>">View a published workload distribution</a>.</div>
 </div>
 
 <script>
