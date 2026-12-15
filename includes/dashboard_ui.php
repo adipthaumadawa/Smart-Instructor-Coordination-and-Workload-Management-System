@@ -157,11 +157,18 @@ if (!function_exists('sic_dashboard_cards')) {
                     ['Notifications',        sic_scalar("SELECT COUNT(*) FROM notifications WHERE user_id = :uid AND is_read = 0", [':uid'=>$uid]), 'Unread alerts', 'bell','teal',''],
                 ];
             case 'coordinator':
+                $totalActive = (int) sic_scalar("SELECT COUNT(*) FROM instructors WHERE status = 'active'");
+                $onLeaveToday = (int) sic_scalar(
+                    "SELECT COUNT(DISTINCT lr.instructor_id)
+                     FROM leave_records lr
+                     INNER JOIN instructors i ON i.id = lr.instructor_id
+                     WHERE i.status = 'active' AND lr.status = 'Approved'
+                       AND CURDATE() BETWEEN lr.start_date AND lr.end_date"
+                );
                 return [
-                    ['Available Instructors', sic_scalar("SELECT COUNT(*) FROM instructors WHERE status = 'active'"), 'Ready for allocation', 'group','teal',''],
+                    ['Available Today', max(0, $totalActive - $onLeaveToday), 'Active instructors not on approved leave', 'group','teal',''],
                     ['Pending Task Requests', sic_scalar("SELECT COUNT(*) FROM additional_task_requests WHERE status = 'Pending'"), 'Need assignment', 'clipboard','purple',''],
-                    ['Urgent Replacements',   sic_scalar("SELECT COUNT(*) FROM replacement_requests WHERE status = 'Pending'") + sic_scalar("SELECT COUNT(*) FROM additional_task_requests WHERE urgency = 'Urgent' AND status = 'Pending'"), 'Requires action', 'bell','coral','danger'],
-                    ['Upcoming Operational Hours',  sic_scalar("SELECT COALESCE(SUM(duration_hours),0) FROM task_assignments WHERE is_presentation_panel = 0 AND scheduled_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY) AND status IN ('Assigned','Accepted','Completed')") . ' hrs', 'Today through the next 7 days', 'gauge','blue',''],
+                    ['Pending Replacements', sic_scalar("SELECT COUNT(*) FROM replacement_requests WHERE status = 'Pending'"), 'Requires action', 'bell','coral','danger'],
                 ];
             case 'chief':
                 return [
@@ -274,6 +281,8 @@ if (!function_exists('sic_icon')) {
 
 function sic_render_dashboard(string $heading, string $subtitle, array $cards = [], string $primaryActionUrl = '', string $primaryActionText = 'Quick Action', bool $kpiOnly = false) {
 
+    global $pdo;
+
     $activeInstructors    = sic_count("SELECT COUNT(*) FROM instructors WHERE status='active'");
     $todayClasses         = sic_count("SELECT COUNT(*) FROM timetable_slots WHERE day_of_week = DAYNAME(CURDATE())");
     $pendingReplacements  = sic_count("SELECT COUNT(*) FROM replacement_requests WHERE status='Pending'");
@@ -291,6 +300,103 @@ function sic_render_dashboard(string $heading, string $subtitle, array $cards = 
     $tasks     = sic_recent_tasks();
     $weekStart = date('M d');
     $weekEnd   = date('M d, Y', strtotime('+6 days'));
+
+    $isCoordinatorDashboard = (strtolower(trim($heading)) === 'instructor coordinator dashboard');
+
+    // Live coordinator dashboard data. Leave records are counted only when approved
+    // and covering today; percentages use active instructors as the denominator.
+    $coordinatorTotalInstructors = 0;
+    $coordinatorOnLeaveToday = 0;
+    $coordinatorAvailableToday = 0;
+    $coordinatorAvailablePercent = 0;
+    $coordinatorOnLeavePercent = 0;
+    $coordinatorLeaveRequests = [];
+    $coordinatorReplacementAlerts = [];
+    $coordinatorHallBookings = [];
+
+    if ($isCoordinatorDashboard) {
+        try {
+            $coordinatorTotalInstructors = (int) sic_scalar(
+                "SELECT COUNT(*) FROM instructors WHERE status = 'active'"
+            );
+
+            $coordinatorOnLeaveToday = (int) sic_scalar(
+                "SELECT COUNT(DISTINCT lr.instructor_id)
+                 FROM leave_records lr
+                 INNER JOIN instructors i ON i.id = lr.instructor_id
+                 WHERE i.status = 'active'
+                   AND lr.status = 'Approved'
+                   AND CURDATE() BETWEEN lr.start_date AND lr.end_date"
+            );
+
+            $coordinatorAvailableToday = max(
+                0,
+                $coordinatorTotalInstructors - $coordinatorOnLeaveToday
+            );
+
+            if ($coordinatorTotalInstructors > 0) {
+                $coordinatorAvailablePercent = (int) round(
+                    ($coordinatorAvailableToday / $coordinatorTotalInstructors) * 100
+                );
+                $coordinatorOnLeavePercent = 100 - $coordinatorAvailablePercent;
+            }
+
+            $coordinatorLeaveStmt = $pdo->query(
+                "SELECT lr.id, lr.leave_type, lr.start_date, lr.end_date,
+                        lr.status, lr.duration_type, lr.half_day_session,
+                        u.full_name, u.avatar_url
+                 FROM leave_records lr
+                 INNER JOIN instructors i ON i.id = lr.instructor_id
+                 INNER JOIN users u ON u.id = i.user_id
+                 ORDER BY lr.created_at DESC
+                 LIMIT 5"
+            );
+            $coordinatorLeaveRequests = $coordinatorLeaveStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            $coordinatorReplacementStmt = $pdo->query(
+                "SELECT rr.id, rr.reason, rr.status, rr.created_at,
+                        req_u.full_name AS requester_name,
+                        sug_u.full_name AS suggested_name,
+                        ta.scheduled_date, ta.start_time, ta.end_time,
+                        COALESCE(atr.title, tt.name, 'Academic Task') AS task_title
+                 FROM replacement_requests rr
+                 INNER JOIN instructors req_i
+                    ON req_i.id = rr.requested_by_instructor_id
+                 INNER JOIN users req_u
+                    ON req_u.id = req_i.user_id
+                 LEFT JOIN instructors sug_i
+                    ON sug_i.id = rr.suggested_instructor_id
+                 LEFT JOIN users sug_u
+                    ON sug_u.id = sug_i.user_id
+                 LEFT JOIN task_assignments ta
+                    ON ta.id = rr.task_assignment_id
+                 LEFT JOIN task_types tt
+                    ON tt.id = ta.task_type_id
+                 LEFT JOIN additional_task_requests atr
+                    ON atr.id = ta.additional_task_request_id
+                 WHERE rr.status = 'Pending'
+                 ORDER BY rr.created_at DESC
+                 LIMIT 5"
+            );
+            $coordinatorReplacementAlerts = $coordinatorReplacementStmt->fetchAll(PDO::FETCH_ASSOC);
+
+            $coordinatorHallStmt = $pdo->query(
+                "SELECT lhb.id, lhb.booking_date, lhb.start_time, lhb.end_time,
+                        lhb.purpose, lhb.required_capacity, lhb.status,
+                        lr.room_name, lr.room_type, lr.capacity
+                 FROM lecture_hall_bookings lhb
+                 INNER JOIN lecture_rooms lr ON lr.id = lhb.room_id
+                 WHERE lhb.booking_date >= CURDATE()
+                   AND lhb.status IN ('Confirmed', 'Pending')
+                 ORDER BY lhb.booking_date ASC, lhb.start_time ASC
+                 LIMIT 5"
+            );
+            $coordinatorHallBookings = $coordinatorHallStmt->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Throwable $e) {
+            // Keep the dashboard available if one live-data query encounters an issue.
+            error_log('Coordinator dashboard data error: ' . $e->getMessage());
+        }
+    }
 
    /* ─────────────────────────────────────────────────────────────
    WORKLOAD BAR CHART
@@ -512,12 +618,19 @@ if ($isManagementWorkloadView) {
     /* Donut SVG circle math */
     $donutR    = 52;
     $donutCirc = 2 * M_PI * $donutR;
-    $segs      = [
-        ['Available', 42, '#00b3c0'],
-        ['Partial',   36, '#3b82f6'],
-        ['Busy',      16, '#7c5fe6'],
-        ['On Leave',   6, '#cbd5e1'],
-    ];
+    if ($isCoordinatorDashboard) {
+        $segs = [
+            ['Available Today', $coordinatorAvailablePercent, '#00b3c0'],
+            ['On Leave Today', $coordinatorOnLeavePercent, '#3b82f6'],
+        ];
+    } else {
+        $segs = [
+            ['Available', 42, '#00b3c0'],
+            ['Partial',   36, '#3b82f6'],
+            ['Busy',      16, '#7c5fe6'],
+            ['On Leave',   6, '#cbd5e1'],
+        ];
+    }
 
     /* Avatar colours for default initial items */
     $avatarColors = ['#00939e','#3b82f6','#7c5fe6','#f59e0b','#ef5350','#22c55e'];
@@ -544,7 +657,7 @@ if ($isManagementWorkloadView) {
     </div>
 
     <!-- ── KPI Cards ── -->
-    <div class="kpi-grid">
+    <div class="kpi-grid <?= $isCoordinatorDashboard ? 'coordinator-kpi-grid' : '' ?>">
         <?php
         $accentMap   = ['teal'=>'teal','blue'=>'blue','purple'=>'purple','coral'=>'coral','amber'=>'amber'];
 
@@ -827,7 +940,7 @@ if ($isManagementWorkloadView) {
                         <circle cx="70" cy="70" r="42" fill="white"/>
                     </svg>
                     <div class="donut-center">
-                        <strong><?= $activeInstructors ?: 100 ?></strong>
+                        <strong><?= $isCoordinatorDashboard ? $coordinatorTotalInstructors : ($activeInstructors ?: 100) ?></strong>
                         <small>Total</small>
                     </div>
                 </div>
@@ -848,6 +961,7 @@ if ($isManagementWorkloadView) {
             </div>
         </div>
 
+        <?php if (!$isCoordinatorDashboard): ?>
         <!-- Upcoming Schedule -->
         <div class="d-card">
             <div class="section-head">
@@ -877,6 +991,7 @@ if ($isManagementWorkloadView) {
                 <?php endforeach; ?>
             </div>
         </div>
+        <?php endif; ?>
     </div>
 
     <!-- ── Row 2: Leave | Alerts | Venues ── -->
@@ -892,55 +1007,50 @@ if ($isManagementWorkloadView) {
         </div>
 
         <div class="leave-list">
-            <?php
-            $leaves = [
-                ['C','Dr. Chamila Wijesooriya','May 19 – 21, 2025','Medical Leave','s-pill-blue','Pending','s-pill-orange', null],
-                ['I','Mr. Isuru Madushan','May 16, 2025 (1 day)','Casual Leave','s-pill-teal','Pending','s-pill-orange', null],
-                ['H','Dr. Harini Silva','May 23 – 24, 2025','Medical Leave','s-pill-blue','Approved','s-pill-green', null],
-                ['S','Mr. Sachintha Perera','May 15, 2025 (1 day)','Casual Leave','s-pill-teal','Declined','s-pill-red', null],
-            ];
-
-            foreach ($leaves as $li => $l):
-                $avatarBg = $avatarColors[$li % count($avatarColors)];
-                $imgUrl = $l[7] ?? null;
-            ?>
-
-            <div class="leave-item">
-
-                <div class="lv-avatar" style="--avatar-bg:<?= $avatarBg ?>">
-                    <?php if ($imgUrl): ?>
-                        <img
-                            src="<?= htmlspecialchars($imgUrl, ENT_QUOTES, 'UTF-8') ?>"
-                            alt="<?= htmlspecialchars($l[1], ENT_QUOTES, 'UTF-8') ?>"
-                        >
-                    <?php else: ?>
-                        <?= htmlspecialchars($l[0]) ?>
-                    <?php endif; ?>
-                </div>
-
-                <div class="lv-info">
-                    <span class="lv-name">
-                        <?= htmlspecialchars($l[1]) ?>
-                    </span>
-
-                    <span class="lv-date">
-                        <?= htmlspecialchars($l[2]) ?>
-                    </span>
-                </div>
-
-                <div class="lv-badges">
-                    <span class="s-pill <?= $l[4] ?>">
-                        <?= $l[3] ?>
-                    </span>
-
-                    <span class="s-pill <?= $l[6] ?>">
-                        <?= $l[5] ?>
-                    </span>
-                </div>
-
-            </div>
-
-            <?php endforeach; ?>
+            <?php if ($isCoordinatorDashboard): ?>
+                <?php if (!empty($coordinatorLeaveRequests)): ?>
+                    <?php foreach ($coordinatorLeaveRequests as $li => $leave): ?>
+                        <?php
+                        $avatarBg = $avatarColors[$li % count($avatarColors)];
+                        $leaveName = $leave['full_name'] ?? 'Instructor';
+                        $leaveInitial = strtoupper(substr($leaveName, 0, 1));
+                        $leaveStart = !empty($leave['start_date']) ? date('d M Y', strtotime($leave['start_date'])) : '—';
+                        $leaveEnd = !empty($leave['end_date']) ? date('d M Y', strtotime($leave['end_date'])) : '—';
+                        $leaveStatus = $leave['status'] ?? 'Pending';
+                        $leaveStatusClass = $leaveStatus === 'Approved' ? 's-pill-green'
+                            : ($leaveStatus === 'Rejected' || $leaveStatus === 'Cancelled' ? 's-pill-red' : 's-pill-orange');
+                        $leaveTypeClass = ($leave['leave_type'] ?? '') === 'Medical' ? 's-pill-blue' : 's-pill-teal';
+                        ?>
+                        <div class="leave-item">
+                            <div class="lv-avatar" style="--avatar-bg:<?= $avatarBg ?>">
+                                <?php if (!empty($leave['avatar_url'])): ?>
+                                    <img src="<?= htmlspecialchars(app_url($leave['avatar_url']), ENT_QUOTES, 'UTF-8') ?>"
+                                         alt="<?= htmlspecialchars($leaveName, ENT_QUOTES, 'UTF-8') ?>">
+                                <?php else: ?>
+                                    <?= htmlspecialchars($leaveInitial) ?>
+                                <?php endif; ?>
+                            </div>
+                            <div class="lv-info">
+                                <span class="lv-name"><?= htmlspecialchars($leaveName) ?></span>
+                                <span class="lv-date">
+                                    <?= htmlspecialchars($leaveStart) ?> – <?= htmlspecialchars($leaveEnd) ?>
+                                    <?php if (($leave['duration_type'] ?? 'Full Day') === 'Half Day'): ?>
+                                        (Half Day<?= !empty($leave['half_day_session']) ? ' - ' . htmlspecialchars($leave['half_day_session']) : '' ?>)
+                                    <?php endif; ?>
+                                </span>
+                            </div>
+                            <div class="lv-badges">
+                                <span class="s-pill <?= $leaveTypeClass ?>"><?= htmlspecialchars($leave['leave_type'] ?? 'Leave') ?></span>
+                                <span class="s-pill <?= $leaveStatusClass ?>"><?= htmlspecialchars($leaveStatus) ?></span>
+                            </div>
+                        </div>
+                    <?php endforeach; ?>
+                <?php else: ?>
+                    <p class="text-muted text-center py-3 mb-0">No leave requests have been submitted yet.</p>
+                <?php endif; ?>
+            <?php else: ?>
+                <p class="text-muted text-center py-3 mb-0">Live leave request data is shown on the coordinator dashboard.</p>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -952,20 +1062,33 @@ if ($isManagementWorkloadView) {
             <a href="<?= app_url('system/unavailable.php') ?>" class="section-link"><?= sic_icon('eye') ?>View all</a>
         </div>
         <div class="alert-list">
-            <?php foreach ([
-                ['CO3210 – Database Systems',   'May 14 • 10:30 – 12:00 • LT-3'],
-                ['CO2220 – Data Structures',    'May 15 • 09:00 – 10:30 • LT-2'],
-                ['CO4230 – Software Eng.',      'May 16 • 14:00 – 15:30 • LT-1'],
-            ] as $a): ?>
-            <div class="alert-item">
-                <div class="alert-icon-wrap"><?= sic_icon('warning') ?></div>
-                <div class="alert-info">
-                    <span class="alert-course"><?= htmlspecialchars($a[0]) ?></span>
-                    <span class="alert-meta"><?= htmlspecialchars($a[1]) ?></span>
-                </div>
-                <span class="s-pill s-pill-red">Urgent</span>
-            </div>
-            <?php endforeach; ?>
+            <?php if ($isCoordinatorDashboard && !empty($coordinatorReplacementAlerts)): ?>
+                <?php foreach ($coordinatorReplacementAlerts as $alert): ?>
+                    <?php
+                    $alertDate = !empty($alert['scheduled_date']) ? date('d M Y', strtotime($alert['scheduled_date'])) : 'Date not set';
+                    $alertTime = '';
+                    if (!empty($alert['start_time']) && !empty($alert['end_time'])) {
+                        $alertTime = date('h:i A', strtotime($alert['start_time'])) . ' – ' . date('h:i A', strtotime($alert['end_time']));
+                    }
+                    ?>
+                    <div class="alert-item">
+                        <div class="alert-icon-wrap"><?= sic_icon('warning') ?></div>
+                        <div class="alert-info">
+                            <span class="alert-course"><?= htmlspecialchars($alert['task_title'] ?? 'Replacement request') ?></span>
+                            <span class="alert-meta">
+                                <?= htmlspecialchars($alert['requester_name'] ?? 'Instructor') ?>
+                                · <?= htmlspecialchars($alertDate) ?>
+                                <?= $alertTime !== '' ? ' · ' . htmlspecialchars($alertTime) : '' ?>
+                            </span>
+                        </div>
+                        <span class="s-pill s-pill-orange">Pending</span>
+                    </div>
+                <?php endforeach; ?>
+            <?php else: ?>
+                <p class="text-muted text-center py-3 mb-0">
+                    <?= $isCoordinatorDashboard ? 'No pending replacement requests.' : 'Replacement alerts are shown on the coordinator dashboard.' ?>
+                </p>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -984,45 +1107,38 @@ if ($isManagementWorkloadView) {
         </div>
 
         <div class="venue-list">
-
-            <?php foreach ([
-                ['LT-1 (120 seats)', '72%', '6 / 8', 72, false],
-                ['LT-2 (80 seats)',  '65%', '5 / 8', 65, false],
-                ['LT-3 (60 seats)',  '83%', '5 / 6', 83, true],
-                ['LT-4 (100 seats)', '40%', '2 / 5', 40, false],
-            ] as $b): ?>
-
-            <div class="venue-item">
-
-                <div class="venue-row1">
-                    <span class="venue-name">
-                        <?= htmlspecialchars($b[0]) ?>
-                    </span>
-
-                    <span class="venue-pct">
-                        <?= $b[1] ?>
-                    </span>
-                </div>
-
-                <div class="venue-row2">
-
-                    <div class="venue-bar-wrap">
-                        <div
-                            class="venue-bar-fill <?= $b[4] ? 'high' : '' ?>"
-                            style="--value:<?= $b[3] ?>%"
-                        ></div>
+            <?php if ($isCoordinatorDashboard && !empty($coordinatorHallBookings)): ?>
+                <?php foreach ($coordinatorHallBookings as $booking): ?>
+                    <div class="venue-item">
+                        <div class="venue-row1">
+                            <span class="venue-name">
+                                <?= htmlspecialchars($booking['room_name'] ?? 'Lecture Room') ?>
+                                <small class="text-muted">(<?= htmlspecialchars($booking['room_type'] ?? '') ?>)</small>
+                            </span>
+                            <span class="s-pill <?= ($booking['status'] ?? '') === 'Confirmed' ? 's-pill-green' : 's-pill-orange' ?>">
+                                <?= htmlspecialchars($booking['status'] ?? 'Pending') ?>
+                            </span>
+                        </div>
+                        <div class="venue-row2">
+                            <span class="venue-sessions">
+                                <?= !empty($booking['booking_date']) ? date('d M Y', strtotime($booking['booking_date'])) : '—' ?>
+                                · <?= !empty($booking['start_time']) ? date('h:i A', strtotime($booking['start_time'])) : '—' ?>
+                                – <?= !empty($booking['end_time']) ? date('h:i A', strtotime($booking['end_time'])) : '—' ?>
+                            </span>
+                        </div>
+                        <div class="venue-row2">
+                            <span class="venue-sessions">
+                                <?= htmlspecialchars($booking['purpose'] ?? '') ?>
+                                · Capacity: <?= (int)($booking['required_capacity'] ?? 0) ?>
+                            </span>
+                        </div>
                     </div>
-
-                    <span class="venue-sessions">
-                        <?= $b[2] ?> today
-                    </span>
-
-                </div>
-
-            </div>
-
-            <?php endforeach; ?>
-
+                <?php endforeach; ?>
+            <?php else: ?>
+                <p class="text-muted text-center py-3 mb-0">
+                    <?= $isCoordinatorDashboard ? 'No upcoming hall bookings.' : 'Hall booking details are shown on the coordinator dashboard.' ?>
+                </p>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -1048,15 +1164,11 @@ if ($isManagementWorkloadView) {
                 </thead>
                 <tbody>
                 <?php
-                if (empty($tasks)) {
-                    $tasks = [
-                        ['task_title'=>'Lecture – Week 7',       'type_name'=>'CO3210 – Database Systems',    'full_name'=>'Dr. N. De Silva',  'scheduled_date'=>date('Y-m-d'),             'start_time'=>'09:00','end_time'=>'10:30','status'=>'Completed', 'avatar_url'=>null],
-                        ['task_title'=>'Tutorial – Week 6',      'type_name'=>'CO2220 – Data Structures',    'full_name'=>'Mr. I. Madushan',  'scheduled_date'=>date('Y-m-d'),             'start_time'=>'11:00','end_time'=>'12:30','status'=>'Completed', 'avatar_url'=>null],
-                        ['task_title'=>'Lecture – Week 7',       'type_name'=>'CO4230 – Software Eng.',      'full_name'=>'Dr. A. Perera',    'scheduled_date'=>date('Y-m-d'),             'start_time'=>'14:00','end_time'=>'15:30','status'=>'In Progress', 'avatar_url'=>null],
-                        ['task_title'=>'Marking – Assignment 2', 'type_name'=>'CO2220 – Data Structures',    'full_name'=>'Dr. R. Fernando',  'scheduled_date'=>date('Y-m-d', strtotime('-1 day')), 'start_time'=>'','end_time'=>'','status'=>'Pending', 'avatar_url'=>null],
-                        ['task_title'=>'Guest Lecture on AI',    'type_name'=>'CO5310 – AI & Applications',  'full_name'=>'Dr. K. Jayawardena','scheduled_date'=>date('Y-m-d', strtotime('+1 day')), 'start_time'=>'10:00','end_time'=>'12:00','status'=>'Assigned', 'avatar_url'=>null],
-                    ];
-                }
+                if (empty($tasks)): ?>
+                    <tr>
+                        <td colspan="6" class="text-muted text-center py-3">No task allocations have been created yet.</td>
+                    </tr>
+                <?php else:
                 $actColors = ['#00939e','#3b82f6','#7c5fe6','#f59e0b','#ef5350','#22c55e'];
                 foreach ($tasks as $ti => $t):
                     $status = $t['status'] ?? 'Pending';
@@ -1087,6 +1199,7 @@ if ($isManagementWorkloadView) {
                     <td data-label="Status"><span class="s-pill <?= $cls ?>"><?= htmlspecialchars($status) ?></span></td>
                 </tr>
                 <?php endforeach; ?>
+                <?php endif; ?>
                 </tbody>
             </table>
         </div>
