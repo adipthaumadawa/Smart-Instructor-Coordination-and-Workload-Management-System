@@ -26,7 +26,7 @@ $stmt = $pdo->prepare("
     FROM instructors i
     JOIN users u ON i.user_id = u.id
     JOIN academic_streams ast ON i.academic_stream_id = ast.id
-    WHERE i.status = 'active'
+    WHERE i.status = 'active' AND u.status = 'active' AND u.role_id = :instructor_role
       AND NOT EXISTS (
           SELECT 1 FROM leave_records lr
           WHERE lr.instructor_id = i.id
@@ -35,7 +35,7 @@ $stmt = $pdo->prepare("
       )
     ORDER BY u.full_name
 ");
-$stmt->execute([':today' => $today]);
+$stmt->execute([':today' => $today, ':instructor_role' => ROLE_INSTRUCTOR]);
 $instructors = $stmt->fetchAll();
 ?>
 

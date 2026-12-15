@@ -38,34 +38,16 @@ checkRole(ROLE_COORDINATOR);
 /* -------------------------------------------------------------
  * Helpers
  * ------------------------------------------------------------- */
-function normalizeAcademicYear($value): string
-{
-    $value = trim((string)$value);
-    $lower = strtolower($value);
-
-    if (preg_match('/(?:^|\b)1(?:st)?(?:\s*year)?\b/i', $value) || $lower === 'year 1') {
-        return '1st Year';
-    }
-    if (preg_match('/(?:^|\b)2(?:nd)?(?:\s*year)?\b/i', $value) || $lower === 'year 2') {
-        return '2nd Year';
-    }
-    if (preg_match('/(?:^|\b)3(?:rd)?(?:\s*year)?\b/i', $value) || $lower === 'year 3') {
-        return '3rd Year';
-    }
-    if (preg_match('/(?:^|\b)4(?:th)?(?:\s*year)?\b/i', $value) || $lower === 'year 4') {
-        return '4th Year';
-    }
-
-    return $value !== '' ? $value : 'Other';
+const STUDENT_YEARS = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
+$selectedYear = $_GET['year'] ?? 'Overall';
+if (!in_array($selectedYear, STUDENT_YEARS, true)) {
+    $selectedYear = 'Overall';
 }
 
-function yearMatches(array $requirement, string $selectedYear): bool
+function studentYearLabel(array $requirement): string
 {
-    if ($selectedYear === 'Overall') {
-        return true;
-    }
-
-    return normalizeAcademicYear($requirement['academic_year'] ?? '') === $selectedYear;
+    $year = (int)($requirement['student_year'] ?? 0);
+    return $year >= 1 && $year <= 4 ? STUDENT_YEARS[$year] : 'Year unspecified';
 }
 
 function timeSortRequirements(array &$requirements): void
@@ -104,15 +86,6 @@ function timeSortRequirements(array &$requirements): void
     });
 }
 
-function flashAndRedirect(string $message): void
-{
-    global $pdo;
-    if ($pdo instanceof PDO && $pdo->inTransaction()) $pdo->commit();
-    $_SESSION['flash_coord_msg'] = $message;
-    header('Location: timetable_requirements.php');
-    exit;
-}
-
 function record_coordinator_academic_divergence(int $requirementId,string $action,array $before,array $after): void
 {
     global $pdo;
@@ -125,62 +98,57 @@ function record_coordinator_academic_divergence(int $requirementId,string $actio
 /* -------------------------------------------------------------
  * POST actions
  * ------------------------------------------------------------- */
-if ($_SERVER['REQUEST_METHOD'] === 'POST') {
-    csrf_verify();
-    $action = $_POST['action'] ?? '';
-
-    /* Remove one instructor from a pending allocation. */
-    if ($action === 'remove_slot') {
-        $slotId = (int)($_POST['slot_id'] ?? 0);
-        $pdo->beginTransaction();
-
-        $reqStmt = $pdo->prepare("SELECT requirement_id FROM timetable_slots WHERE id = ?");
-        $reqStmt->execute([$slotId]);
-        $row = $reqStmt->fetch();
-
-        if ($row) {
-            $pdo->prepare("DELETE FROM timetable_slots WHERE id = ?")->execute([$slotId]);
-            if (!empty($row['requirement_id'])) record_coordinator_academic_divergence((int)$row['requirement_id'],'instructor_removed',['slot_id'=>$slotId],['removed'=>true]);
-            logActivity(
-                $_SESSION['user_id'],
-                'Timetable Assignment Removed',
-                'Removed instructor from timetable slot #' . $slotId
-            );
-
-            if (!empty($row['requirement_id'])) {
-                refreshRequirementStatus((int)$row['requirement_id']);
-            }
-        }
-
-        header('Location: timetable_requirements.php');
-        exit;
+function updateTimetableAllocation(PDO $pdo, array $post): string
+{
+    $action = $post['action'] ?? '';
+    $requirementId = filter_var($post['requirement_id'] ?? null, FILTER_VALIDATE_INT);
+    if (!$requirementId || $requirementId < 1) {
+        return 'Invalid timetable requirement.';
     }
 
-    /* Assign one or more selected instructors. */
+    $reqStmt = $pdo->prepare("SELECT * FROM timetable_requirements WHERE id = ? FOR UPDATE");
+    $reqStmt->execute([$requirementId]);
+    $requirement = $reqStmt->fetch();
+    if (!$requirement) {
+        return 'Timetable requirement was not found.';
+    }
+    $needsCompleted = in_array($action, ['reopen_requirement', 'delete_requirement'], true);
+    if ((bool)$requirement['finalized'] !== $needsCompleted) {
+        return 'This allocation has changed. Check its current status before editing.';
+    }
+
+    if ($action === 'remove_slot') {
+        $slotId = filter_var($post['slot_id'] ?? null, FILTER_VALIDATE_INT);
+        if (!$slotId || $slotId < 1) return 'Invalid timetable slot.';
+        $remove = $pdo->prepare("DELETE FROM timetable_slots WHERE id = ? AND requirement_id = ?");
+        $remove->execute([$slotId, $requirementId]);
+        if (!$remove->rowCount()) {
+            return 'This assignment is no longer available.';
+        }
+        record_coordinator_academic_divergence($requirementId, 'instructor_removed', ['slot_id'=>$slotId], ['removed'=>true]);
+        logActivity($_SESSION['user_id'], 'Timetable Assignment Removed', 'Removed instructor from timetable slot #' . $slotId);
+        refreshRequirementStatus($requirementId);
+        return 'Instructor removed.';
+    }
+
     if ($action === 'assign_instructors') {
-        $requirementId = (int)($_POST['requirement_id'] ?? 0);
-        $instructorIds = array_values(array_unique(array_filter(
-            array_map('intval', $_POST['instructor_ids'] ?? [])
-        )));
-
-        $reqStmt = $pdo->prepare("SELECT * FROM timetable_requirements WHERE id = ?");
-        $reqStmt->execute([$requirementId]);
-        $requirement = $reqStmt->fetch();
-
-        if (!$requirement) {
-            flashAndRedirect('Timetable requirement was not found.');
+        $ids = $post['instructor_ids'] ?? [];
+        if (!is_array($ids)) {
+            return 'Invalid instructor selection.';
         }
-
-        if (empty($instructorIds)) {
-            flashAndRedirect('Select at least one instructor to assign.');
+        $eligible = array_column(getEligibleInstructorsForRequirement($requirementId), 'id');
+        $instructorIds = [];
+        foreach ($ids as $value) {
+            if ($value === '') continue;
+            $id = filter_var($value, FILTER_VALIDATE_INT);
+            if (!$id || isset($instructorIds[$id]) || !in_array($id, $eligible, true)) {
+                return 'No changes made. Check for duplicate selections, inactive accounts, stream, timetable conflicts and weekly capacity.';
+            }
+            $instructorIds[$id] = $id;
         }
-
-        /* Do not allow editing a completed requirement through this action. */
-        if (!empty($requirement['finalized'])) {
-            flashAndRedirect('This allocation is already completed. Click Update first to reopen it.');
+        if (!$instructorIds) {
+            return 'Select at least one instructor to assign.';
         }
-
-        $pdo->beginTransaction();
 
         $insertStmt = $pdo->prepare("
             INSERT INTO timetable_slots
@@ -189,28 +157,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)
         ");
 
-        $assignedCount = 0;
-        $skippedCount = 0;
-        $addedInstructorIds = [];
-
         foreach ($instructorIds as $instructorId) {
-            $alreadyIn = $pdo->prepare(
-                "SELECT COUNT(*) c FROM timetable_slots WHERE requirement_id = ? AND instructor_id = ?"
-            );
-            $alreadyIn->execute([$requirementId, $instructorId]);
-
-            $conflict = hasWeeklyTimetableConflict(
-                $instructorId,
-                $requirement['day_of_week'],
-                $requirement['start_time'],
-                $requirement['end_time']
-            );
-
-            if ((int)$alreadyIn->fetch()['c'] > 0 || $conflict) {
-                $skippedCount++;
-                continue;
-            }
-
             $insertStmt->execute([
                 $instructorId,
                 $requirementId,
@@ -223,54 +170,22 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 $requirement['academic_year'],
                 $_SESSION['user_id']
             ]);
-
-            $assignedCount++;
-            $addedInstructorIds[]=$instructorId;
         }
 
         refreshRequirementStatus($requirementId);
-
-        if ($assignedCount>0) record_coordinator_academic_divergence($requirementId,'instructor_assigned',[],['assigned_instructor_ids'=>$addedInstructorIds,'added_count'=>$assignedCount]);
-
-        if ($assignedCount > 0) {
-            logActivity(
-                $_SESSION['user_id'],
-                'Timetable Assignment Edited',
-                "Manually assigned $assignedCount instructor(s) to requirement #$requirementId"
-            );
-        }
-
-        $msg = $assignedCount > 0
-            ? "$assignedCount instructor(s) assigned."
-            : 'No instructors were assigned.';
-
-        if ($skippedCount > 0) {
-            $msg .= " $skippedCount skipped (already assigned or a scheduling clash).";
-        }
-
-        flashAndRedirect($msg);
+        $assignedCount = count($instructorIds);
+        record_coordinator_academic_divergence($requirementId, 'instructor_assigned', [], [
+            'assigned_instructor_ids'=>array_values($instructorIds), 'added_count'=>$assignedCount
+        ]);
+        logActivity($_SESSION['user_id'], 'Timetable Assignment Edited',
+            "Manually assigned $assignedCount instructor(s) to requirement #$requirementId");
+        return "$assignedCount instructor(s) assigned.";
     }
 
-    /* Auto-assign remaining instructors according to the existing workload engine. */
     if ($action === 'autofill') {
-        $requirementId = (int)($_POST['requirement_id'] ?? 0);
-
-        $reqStmt = $pdo->prepare("SELECT finalized FROM timetable_requirements WHERE id = ?");
-        $reqStmt->execute([$requirementId]);
-        $req = $reqStmt->fetch();
-
-        if (!$req) {
-            flashAndRedirect('Timetable requirement was not found.');
-        }
-
-        if (!empty($req['finalized'])) {
-            flashAndRedirect('This allocation is already completed. Click Update first to reopen it.');
-        }
-
-        $pdo->beginTransaction();
         $filled = autoAssignTimetableRequirement($requirementId);
         if ($filled>0) record_coordinator_academic_divergence($requirementId,'autofill',[],['added_count'=>$filled]);
-        flashAndRedirect(
+        return (
             $filled > 0
                 ? "Auto-Assign added $filled instructor(s)."
                 : 'No eligible instructors were available to Auto-Assign.'
@@ -279,14 +194,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     /* Mark the requirement as completed. */
     if ($action === 'complete_requirement') {
-        $requirementId = (int)($_POST['requirement_id'] ?? 0);
-
         $countStmt = $pdo->prepare("SELECT COUNT(*) c FROM timetable_slots WHERE requirement_id = ?");
         $countStmt->execute([$requirementId]);
         $filled = (int)$countStmt->fetch()['c'];
 
         if ($filled > 0) {
-            $pdo->beginTransaction();
             $pdo->prepare("UPDATE timetable_requirements SET finalized = 1 WHERE id = ?")
                 ->execute([$requirementId]);
             record_coordinator_academic_divergence($requirementId,'requirement_finalized',[],['finalized'=>true,'assigned_count'=>$filled]);
@@ -297,17 +209,14 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
                 "Marked requirement #$requirementId as complete with $filled instructor(s)"
             );
 
-            flashAndRedirect('Allocation marked as complete.');
+            return ('Allocation marked as complete.');
         }
 
-        flashAndRedirect('Assign at least one instructor before marking this complete.');
+        return ('Assign at least one instructor before marking this complete.');
     }
 
     /* Reopen a completed requirement for editing. */
     if ($action === 'reopen_requirement') {
-        $requirementId = (int)($_POST['requirement_id'] ?? 0);
-
-        $pdo->beginTransaction();
         $pdo->prepare("UPDATE timetable_requirements SET finalized = 0 WHERE id = ?")
             ->execute([$requirementId]);
         record_coordinator_academic_divergence($requirementId,'requirement_reopened',['finalized'=>true],['finalized'=>false]);
@@ -318,18 +227,12 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             "Reopened requirement #$requirementId for editing"
         );
 
-        flashAndRedirect('Allocation reopened. Update the instructors, then mark it complete again.');
+        return ('Allocation reopened. Update the instructors, then mark it complete again.');
     }
 
     /* Delete a completed requirement and its timetable slots. */
     if ($action === 'delete_requirement') {
-        $requirementId = (int)($_POST['requirement_id'] ?? 0);
-
-        $pdo->beginTransaction();
-        $reqStmt = $pdo->prepare("SELECT subject FROM timetable_requirements WHERE id = ?");
-        $reqStmt->execute([$requirementId]);
-        $subject = $reqStmt->fetchColumn();
-
+        $subject = $requirement['subject'];
         record_coordinator_academic_divergence($requirementId,'requirement_deleted',['subject'=>$subject===false?null:$subject],['deleted'=>true]);
 
         $pdo->prepare("DELETE FROM timetable_requirements WHERE id = ?")
@@ -341,8 +244,27 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             'Deleted requirement #' . $requirementId . ($subject ? " ($subject)" : '')
         );
 
-        flashAndRedirect('Allocation deleted.');
+        return ('Allocation deleted.');
     }
+    return 'Unknown timetable action.';
+}
+
+if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+    csrf_verify();
+    try {
+        // After waiting for another assignment, re-read the committed slots.
+        $pdo->exec('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
+        $pdo->beginTransaction();
+        $message = updateTimetableAllocation($pdo, $_POST);
+        $pdo->commit();
+    } catch (Throwable $error) {
+        if ($pdo->inTransaction()) $pdo->rollBack();
+        error_log('Timetable operation failed: ' . get_class($error));
+        $message = 'The allocation could not be saved. Refresh and try again.';
+    }
+    $_SESSION['flash_coord_msg'] = $message;
+    header('Location: timetable_requirements.php?year=' . urlencode($selectedYear), true, 303);
+    exit;
 }
 
 $pageTitle = 'Timetable Requirements';
@@ -395,6 +317,7 @@ $pendingRequirements = [];
 $completedRequirements = [];
 
 foreach ($requirements as $r) {
+    if ($selectedYear !== 'Overall' && studentYearLabel($r) !== $selectedYear) continue;
     if (!empty($r['finalized'])) {
         $completedRequirements[] = $r;
     } else {
@@ -402,42 +325,10 @@ foreach ($requirements as $r) {
     }
 }
 
-/*
- * IMPORTANT: The manual instructor selector must show ALL instructors in
- * the system, not only instructors who currently pass the workload/conflict
- * eligibility rules.
- *
- * The list is still sorted by current workload (lowest first). The server
- * side assignment code continues to protect against duplicate assignments
- * and timetable conflicts. Auto-Assign continues to use the existing
- * eligibility engine separately.
- */
-$allInstructors = $pdo->query("
-    SELECT
-        i.id,
-        i.employee_id,
-        i.max_weekly_hours,
-        i.status,
-        u.full_name AS display_name,
-        COALESCE((
-            SELECT SUM(
-                TIME_TO_SEC(TIMEDIFF(ts2.end_time, ts2.start_time)) / 3600
-            )
-            FROM timetable_slots ts2
-            WHERE ts2.instructor_id = i.id
-        ), 0) AS weekly_hours
-    FROM instructors i
-    JOIN users u ON i.user_id = u.id
-    ORDER BY weekly_hours ASC, u.full_name ASC
-")->fetchAll();
-
 $eligibleByRequirement = [];
 foreach ($pendingRequirements as $r) {
-    /* Keep the same complete instructor list for every timetable requirement. */
-    $eligibleByRequirement[$r['id']] = $allInstructors;
+    $eligibleByRequirement[$r['id']] = getEligibleInstructorsForRequirement($r['id']);
 }
-
-$yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
 ?>
 
 <div class="page-toolbar">
@@ -445,18 +336,15 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
         <h1>Timetable Requirements</h1>
         <p>Assign one or more instructors to each posted requirement, then mark the allocation complete.</p>
 
-        <!-- Academic-year navigation -->
-        <div class="year-filter-wrap" id="yearFilter">
-            <?php foreach ($yearButtons as $index => $year): ?>
-                <button
-                    type="button"
-                    class="year-filter-btn <?= $index === 0 ? 'active' : '' ?>"
-                    data-year="<?= htmlspecialchars($year) ?>"
-                >
-                    <?= htmlspecialchars($year) ?>
+        <form method="get" class="year-filter-wrap" id="yearFilter">
+            <?php foreach (STUDENT_YEARS as $year): ?>
+                <button type="submit" name="year" value="<?= $year ?>"
+                        class="year-filter-btn <?= $year === $selectedYear ? 'active' : '' ?>"
+                        aria-pressed="<?= $year === $selectedYear ? 'true' : 'false' ?>">
+                    <?= $year ?>
                 </button>
             <?php endforeach; ?>
-        </div>
+        </form>
     </div>
 </div>
 
@@ -464,35 +352,21 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
     <div class="alert alert-info"><?= htmlspecialchars($flashMsg) ?></div>
 <?php endif; ?>
 
-<?php foreach ($yearButtons as $yearIndex => $selectedYear): ?>
-    <?php
-    $yearPending = array_values(array_filter($pendingRequirements, function ($r) use ($selectedYear) {
-        return yearMatches($r, $selectedYear);
-    }));
-
-    $yearCompleted = array_values(array_filter($completedRequirements, function ($r) use ($selectedYear) {
-        return yearMatches($r, $selectedYear);
-    }));
-
-    timeSortRequirements($yearPending);
-    timeSortRequirements($yearCompleted);
-    ?>
-
-    <div class="year-panel <?= $yearIndex === 0 ? 'active' : '' ?>" data-year-panel="<?= htmlspecialchars($selectedYear) ?>">
+    <div class="year-panel active" data-year-panel="<?= htmlspecialchars($selectedYear) ?>">
 
         <!-- PENDING ALLOCATIONS -->
         <div class="card mb-4">
             <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                 <h5 class="mb-0">Pending Allocations — <?= htmlspecialchars($selectedYear) ?></h5>
-                <span class="text-muted small"><?= count($yearPending) ?> time slot(s)</span>
+                <span class="text-muted small"><?= count($pendingRequirements) ?> time slot(s)</span>
             </div>
 
             <div class="card-body">
-                <?php if (empty($yearPending)): ?>
+                <?php if (empty($pendingRequirements)): ?>
                     <div class="empty-year">No pending time slots for this view.</div>
                 <?php endif; ?>
 
-                <?php foreach ($yearPending as $pendingIndex => $r): ?>
+                <?php foreach ($pendingRequirements as $pendingIndex => $r): ?>
                     <?php
                     $slots = $slotsByRequirement[$r['id']] ?? [];
                     $eligible = $eligibleByRequirement[$r['id']] ?? [];
@@ -511,7 +385,7 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
                                     <?= formatTime($r['start_time']) ?> - <?= formatTime($r['end_time']) ?>
                                     &middot; <?= htmlspecialchars($r['location']) ?>
                                     &middot; Stream: <?= htmlspecialchars($r['stream_name'] ?? 'Any') ?>
-                                    &middot; <?= htmlspecialchars(normalizeAcademicYear($r['academic_year'] ?? '')) ?>
+                                    &middot; <?= htmlspecialchars(studentYearLabel($r)) ?>
                                     &middot; Suggested <?= (int)$r['required_instructors'] ?>
                                 </span>
                             </div>
@@ -537,6 +411,7 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
                                                 <form method="post" class="mb-0">
                                                     <?= csrf_field() ?>
                                                     <input type="hidden" name="action" value="remove_slot">
+                                        <input type="hidden" name="requirement_id" value="<?= (int)$r['id'] ?>">
                                                     <input type="hidden" name="slot_id" value="<?= (int)$s['slot_id'] ?>">
                                                     <button
                                                         type="submit"
@@ -617,7 +492,7 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
 
                             <?php if (empty($eligible)): ?>
                                 <p class="text-muted small mt-3 mb-0">
-                                    No active instructor is both free at this day/time and under the weekly hour limit.
+                                    No eligible instructor is available for this stream, time and weekly hour limit.
                                 </p>
                             <?php endif; ?>
                         </div>
@@ -630,15 +505,15 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
         <div class="card mb-4">
             <div class="card-header d-flex justify-content-between align-items-center flex-wrap gap-2">
                 <h5 class="mb-0">Completed Allocations — <?= htmlspecialchars($selectedYear) ?></h5>
-                <span class="text-muted small"><?= count($yearCompleted) ?> time slot(s)</span>
+                <span class="text-muted small"><?= count($completedRequirements) ?> time slot(s)</span>
             </div>
 
             <div class="card-body">
-                <?php if (empty($yearCompleted)): ?>
+                <?php if (empty($completedRequirements)): ?>
                     <div class="empty-year">No completed allocations for this view.</div>
                 <?php endif; ?>
 
-                <?php foreach ($yearCompleted as $completedIndex => $r): ?>
+                <?php foreach ($completedRequirements as $completedIndex => $r): ?>
                     <?php
                     $slots = $slotsByRequirement[$r['id']] ?? [];
                     $completedDisplayId = 'C-' . ($completedIndex + 1);
@@ -657,7 +532,7 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
                                     <?= formatTime($r['start_time']) ?> - <?= formatTime($r['end_time']) ?>
                                     &middot; <?= htmlspecialchars($r['location']) ?>
                                     &middot; Stream: <?= htmlspecialchars($r['stream_name'] ?? 'Any') ?>
-                                    &middot; <?= htmlspecialchars(normalizeAcademicYear($r['academic_year'] ?? '')) ?>
+                                    &middot; <?= htmlspecialchars(studentYearLabel($r)) ?>
                                 </span>
                             </div>
                             <span class="badge bg-success">Completed</span>
@@ -709,30 +584,8 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
             </div>
         </div>
     </div>
-<?php endforeach; ?>
-
 <script>
 (function () {
-    /* ---------------------------------------------------------
-     * Academic-year tabs
-     * --------------------------------------------------------- */
-    const filterButtons = document.querySelectorAll('.year-filter-btn');
-    const yearPanels = document.querySelectorAll('.year-panel');
-
-    filterButtons.forEach(function (button) {
-        button.addEventListener('click', function () {
-            const year = button.dataset.year;
-
-            filterButtons.forEach(function (btn) {
-                btn.classList.toggle('active', btn === button);
-            });
-
-            yearPanels.forEach(function (panel) {
-                panel.classList.toggle('active', panel.dataset.yearPanel === year);
-            });
-        });
-    });
-
     /* ---------------------------------------------------------
      * + button: every row has its own + button.
      * Clicking + creates another independent selector with the
@@ -766,6 +619,7 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
             }
 
             rowsContainer.appendChild(newRow);
+            newSelect?.dispatchEvent(new Event('change', {bubbles: true}));
             return;
         }
 

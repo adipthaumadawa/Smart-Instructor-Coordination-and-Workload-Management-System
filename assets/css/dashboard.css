@@ -218,6 +218,13 @@
   flex-direction: column;
 }
 
+/* Coordinator Dashboard - 3 Equal KPI Cards */
+.kpi-grid.coordinator-kpi-grid {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    width: 100%;
+    gap: 20px;
+}
+
 .kpi-card:hover {
   transform: translateY(-2px);
   box-shadow: var(--shadow-2);
@@ -407,6 +414,10 @@
   width: 100%;
   margin-bottom: 16px;
   box-sizing: border-box;
+}
+
+.coordinator-overview > .d-card:last-child {
+  grid-column: 1 / -1;
 }
 
 .chart-area {
@@ -1161,6 +1172,18 @@ a.s-pill {
 @media (max-width: 900px) {
   .dash-grid-row2 { grid-template-columns: 1fr 1fr; }
   .dash-grid-row2 > *:last-child { grid-column: 1 / -1; }
+}
+
+@media (max-width: 768px) {
+    .kpi-grid.coordinator-kpi-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 480px) {
+    .kpi-grid.coordinator-kpi-grid {
+        grid-template-columns: 1fr;
+    }
 }
 
 @media (max-width: 680px) {

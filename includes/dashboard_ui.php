@@ -157,11 +157,19 @@ if (!function_exists('sic_dashboard_cards')) {
                     ['Notifications',        sic_scalar("SELECT COUNT(*) FROM notifications WHERE user_id = :uid AND is_read = 0", [':uid'=>$uid]), 'Unread alerts', 'bell','teal',''],
                 ];
             case 'coordinator':
+                $available = sic_scalar("
+                    SELECT COUNT(*) FROM instructors i JOIN users u ON u.id = i.user_id
+                    WHERE i.status = 'active' AND u.status = 'active' AND u.role_id = ?
+                      AND NOT EXISTS (
+                        SELECT 1 FROM leave_records lr
+                        WHERE lr.instructor_id = i.id AND lr.status = 'Approved'
+                          AND CURDATE() BETWEEN lr.start_date AND lr.end_date
+                      )", [ROLE_INSTRUCTOR]);
+                $pending = sic_scalar("SELECT COUNT(*) FROM replacement_requests WHERE status = 'Pending'");
                 return [
-                    ['Available Instructors', sic_scalar("SELECT COUNT(*) FROM instructors WHERE status = 'active'"), 'Ready for allocation', 'group','teal',''],
+                    ['Available Today', $available, 'Active instructors not on approved leave', 'group','teal',''],
                     ['Pending Task Requests', sic_scalar("SELECT COUNT(*) FROM additional_task_requests WHERE status = 'Pending'"), 'Need assignment', 'clipboard','purple',''],
-                    ['Urgent Replacements',   sic_scalar("SELECT COUNT(*) FROM replacement_requests WHERE status = 'Pending'") + sic_scalar("SELECT COUNT(*) FROM additional_task_requests WHERE urgency = 'Urgent' AND status = 'Pending'"), 'Requires action', 'bell','coral','danger'],
-                    ['Upcoming Operational Hours',  sic_scalar("SELECT COALESCE(SUM(duration_hours),0) FROM task_assignments WHERE is_presentation_panel = 0 AND scheduled_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY) AND status IN ('Assigned','Accepted','Completed')") . ' hrs', 'Today through the next 7 days', 'gauge','blue',''],
+                    ['Pending Replacements', $pending, 'Requires action', 'bell','coral', $pending > 0 ? 'danger' : ''],
                 ];
             case 'chief':
                 return [
@@ -274,7 +282,12 @@ if (!function_exists('sic_icon')) {
 
 function sic_render_dashboard(string $heading, string $subtitle, array $cards = [], string $primaryActionUrl = '', string $primaryActionText = 'Quick Action', bool $kpiOnly = false) {
 
-    $activeInstructors    = sic_count("SELECT COUNT(*) FROM instructors WHERE status='active'");
+    $isCoordinatorDashboard = (int)($_SESSION['role_id'] ?? 0) === ROLE_COORDINATOR
+        && $heading === 'Instructor Coordinator Dashboard';
+    $activeInstructors = $isCoordinatorDashboard
+        ? (int)sic_scalar("SELECT COUNT(*) FROM instructors i JOIN users u ON u.id = i.user_id
+                          WHERE i.status = 'active' AND u.status = 'active' AND u.role_id = ?", [ROLE_INSTRUCTOR])
+        : sic_count("SELECT COUNT(*) FROM instructors WHERE status='active'");
     $todayClasses         = sic_count("SELECT COUNT(*) FROM timetable_slots WHERE day_of_week = DAYNAME(CURDATE())");
     $pendingReplacements  = sic_count("SELECT COUNT(*) FROM replacement_requests WHERE status='Pending'");
     $weeklyHours          = sic_count("SELECT COALESCE(SUM(duration_hours),0) FROM task_assignments WHERE scheduled_date BETWEEN CURDATE() AND DATE_ADD(CURDATE(), INTERVAL 7 DAY) AND is_presentation_panel=0");
@@ -387,6 +400,9 @@ if ($isManagementWorkloadView) {
          * Workload is calculated only from timetable_slots
          * belonging to the selected academic year + semester.
          */
+        $accountFilter = $isCoordinatorDashboard
+            ? "AND u.status = 'active' AND u.role_id = " . (int)ROLE_INSTRUCTOR
+            : '';
         $stmt = $pdo->prepare("
             SELECT
                 i.id,
@@ -416,7 +432,7 @@ if ($isManagementWorkloadView) {
                 AND LOWER(TRIM(ts.semester))
                     = LOWER(TRIM(:semester))
 
-            WHERE i.status = 'active'
+            WHERE i.status = 'active' $accountFilter
 
             GROUP BY
                 i.id,
@@ -512,12 +528,20 @@ if ($isManagementWorkloadView) {
     /* Donut SVG circle math */
     $donutR    = 52;
     $donutCirc = 2 * M_PI * $donutR;
-    $segs      = [
-        ['Available', 42, '#00b3c0'],
-        ['Partial',   36, '#3b82f6'],
-        ['Busy',      16, '#7c5fe6'],
-        ['On Leave',   6, '#cbd5e1'],
-    ];
+    if ($isCoordinatorDashboard) {
+        $availablePercent = $activeInstructors ? min(100, round(100 * $cards[0][1] / $activeInstructors)) : 0;
+        $segs = [
+            ['Available Today', $availablePercent, '#00b3c0'],
+            ['On Leave Today', $activeInstructors ? 100 - $availablePercent : 0, '#3b82f6'],
+        ];
+    } else {
+        $segs = [
+            ['Available', 42, '#00b3c0'],
+            ['Partial',   36, '#3b82f6'],
+            ['Busy',      16, '#7c5fe6'],
+            ['On Leave',   6, '#cbd5e1'],
+        ];
+    }
 
     /* Avatar colours for default initial items */
     $avatarColors = ['#00939e','#3b82f6','#7c5fe6','#f59e0b','#ef5350','#22c55e'];
@@ -544,7 +568,7 @@ if ($isManagementWorkloadView) {
     </div>
 
     <!-- ── KPI Cards ── -->
-    <div class="kpi-grid">
+    <div class="kpi-grid<?= $isCoordinatorDashboard ? ' coordinator-kpi-grid' : '' ?>">
         <?php
         $accentMap   = ['teal'=>'teal','blue'=>'blue','purple'=>'purple','coral'=>'coral','amber'=>'amber'];
 
@@ -572,7 +596,7 @@ if ($isManagementWorkloadView) {
     <?php if ($kpiOnly) { echo '</section>'; return; } /* role-specific pages draw their own widgets */ ?>
     <?php if ((int)($_SESSION['role_id'] ?? 0) !== ROLE_NON_ACADEMIC): ?>
     <!-- ── Row 1: Chart | Availability | Schedule ── -->
-    <div class="dash-grid-row1">
+    <div class="dash-grid-row1<?= $isCoordinatorDashboard ? ' coordinator-overview' : '' ?>">
 
 <!-- ─────────────────────────────────────────────────────────────
      WORKLOAD OVERVIEW
@@ -827,7 +851,7 @@ if ($isManagementWorkloadView) {
                         <circle cx="70" cy="70" r="42" fill="white"/>
                     </svg>
                     <div class="donut-center">
-                        <strong><?= $activeInstructors ?: 100 ?></strong>
+                        <strong><?= $isCoordinatorDashboard ? $activeInstructors : ($activeInstructors ?: 100) ?></strong>
                         <small>Total</small>
                     </div>
                 </div>
@@ -848,6 +872,7 @@ if ($isManagementWorkloadView) {
             </div>
         </div>
 
+        <?php if (!$isCoordinatorDashboard): ?>
         <!-- Upcoming Schedule -->
         <div class="d-card">
             <div class="section-head">
@@ -877,8 +902,12 @@ if ($isManagementWorkloadView) {
                 <?php endforeach; ?>
             </div>
         </div>
+        <?php endif; ?>
     </div>
 
+    <?php if ($isCoordinatorDashboard): ?>
+        <?php require __DIR__ . '/coordinator_dashboard_panels.php'; ?>
+    <?php else: ?>
     <!-- ── Row 2: Leave | Alerts | Venues ── -->
     <div class="dash-grid-row2">
 
@@ -1028,11 +1057,13 @@ if ($isManagementWorkloadView) {
 
 </div>
 
+    <?php endif; ?>
+
     <!-- ── Recent Activity Table ── -->
     <div class="d-card">
         <div class="section-head">
             <h2 class="section-title"><?= sic_icon('history') ?>Recent Task Allocations</h2>
-            <a href="<?= app_url('system/unavailable.php') ?>" class="section-link"><?= sic_icon('eye') ?>View all</a>
+            <a href="<?= app_url($isCoordinatorDashboard ? 'coordinator/additional_tasks.php' : 'system/unavailable.php') ?>" class="section-link"><?= sic_icon('eye') ?>View all</a>
         </div>
         <div class="act-table-wrap">
             <table class="act-table">
@@ -1048,7 +1079,9 @@ if ($isManagementWorkloadView) {
                 </thead>
                 <tbody>
                 <?php
-                if (empty($tasks)) {
+                if ($isCoordinatorDashboard && !$tasks) {
+                    echo '<tr><td colspan="6">No recent task allocations.</td></tr>';
+                } elseif (empty($tasks)) {
                     $tasks = [
                         ['task_title'=>'Lecture – Week 7',       'type_name'=>'CO3210 – Database Systems',    'full_name'=>'Dr. N. De Silva',  'scheduled_date'=>date('Y-m-d'),             'start_time'=>'09:00','end_time'=>'10:30','status'=>'Completed', 'avatar_url'=>null],
                         ['task_title'=>'Tutorial – Week 6',      'type_name'=>'CO2220 – Data Structures',    'full_name'=>'Mr. I. Madushan',  'scheduled_date'=>date('Y-m-d'),             'start_time'=>'11:00','end_time'=>'12:30','status'=>'Completed', 'avatar_url'=>null],
