@@ -18,6 +18,7 @@ $success_msg = '';
 $error_msg = '';
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_replacement'])) {
+    csrf_verify();
     $task_id = intval($_POST['task_assignment_id'] ?? 0);
     $new_instructor_id = intval($_POST['new_instructor_id'] ?? 0);
     $reason = trim($_POST['reason'] ?? '');
@@ -26,6 +27,29 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_replacement'])
     if ($task_id > 0 && $new_instructor_id > 0) {
         try {
             $pdo->beginTransaction();
+
+            // Recheck the selected task and replacement even if the browser's list is stale.
+            $candidate = $pdo->prepare("
+                SELECT ta.scheduled_date, ta.start_time, ta.end_time
+                FROM task_assignments ta
+                JOIN instructors i ON i.id = ? AND i.id <> ta.instructor_id
+                JOIN users u ON u.id = i.user_id
+                LEFT JOIN additional_task_requests ar ON ar.id = ta.additional_task_request_id
+                WHERE ta.id = ? AND ta.status IN ('Assigned', 'Accepted')
+                  AND i.status = 'active' AND u.status = 'active' AND u.role_id = ?
+                  AND (ar.academic_stream_id IS NULL OR i.academic_stream_id = ar.academic_stream_id)
+                  AND NOT EXISTS (
+                      SELECT 1 FROM leave_records lr WHERE lr.instructor_id = i.id
+                        AND lr.status = 'Approved' AND ta.scheduled_date BETWEEN lr.start_date AND lr.end_date
+                  )
+                FOR UPDATE
+            ");
+            $candidate->execute([$new_instructor_id, $task_id, ROLE_INSTRUCTOR]);
+            $task = $candidate->fetch();
+            if (!$task || hasTimetableConflict($new_instructor_id, $task['scheduled_date'], $task['start_time'], $task['end_time'])
+                || hasTaskConflict($new_instructor_id, $task['scheduled_date'], $task['start_time'], $task['end_time'])) {
+                throw new DomainException('The task or replacement instructor is no longer available.');
+            }
 
             // 1. Record Urgency Replacement
             $stmt = $pdo->prepare("
@@ -68,8 +92,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_replacement'])
             $pdo->commit();
             $success_msg = "Urgent replacement assigned successfully and notification sent!";
         } catch (Exception $e) {
-            $pdo->rollBack();
-            $error_msg = "Failed to assign replacement: " . $e->getMessage();
+            if ($pdo->inTransaction()) $pdo->rollBack();
+            $error_msg = $e instanceof DomainException ? $e->getMessage() : 'Failed to assign replacement.';
         }
     } else {
         $error_msg = "Please select a task and a new instructor.";
@@ -78,10 +102,11 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST' && isset($_POST['assign_replacement'])
 
 // Fetch all assigned tasks
 $tasks = $pdo->query("
-    SELECT ta.id, ta.scheduled_date, ta.start_time, ta.end_time, ta.instructor_id,
+    SELECT ta.id, ar.academic_stream_id, ta.scheduled_date, ta.start_time, ta.end_time, ta.instructor_id,
            tt.name AS task_type_name, u.full_name AS current_instructor_name,
            DAYNAME(ta.scheduled_date) AS day_name
     FROM task_assignments ta
+    LEFT JOIN additional_task_requests ar ON ar.id = ta.additional_task_request_id
     JOIN task_types tt ON ta.task_type_id = tt.id
     JOIN instructors i ON ta.instructor_id = i.id
     JOIN users u ON i.user_id = u.id
@@ -90,13 +115,15 @@ $tasks = $pdo->query("
 ")->fetchAll(PDO::FETCH_ASSOC);
 
 // Fetch all active instructors
-$instructors = $pdo->query("
-    SELECT i.id, i.employee_id, u.full_name
+$candidateList = $pdo->prepare("
+    SELECT i.id, i.employee_id, i.academic_stream_id, u.full_name
     FROM instructors i
     JOIN users u ON i.user_id = u.id
-    WHERE i.status = 'active'
+    WHERE i.status = 'active' AND u.status = 'active' AND u.role_id = ?
     ORDER BY u.full_name ASC
-")->fetchAll(PDO::FETCH_ASSOC);
+");
+$candidateList->execute([ROLE_INSTRUCTOR]);
+$instructors = $candidateList->fetchAll(PDO::FETCH_ASSOC);
 
 // Fetch busy records for availability check
 $busyTasks = $pdo->query("
@@ -154,6 +181,7 @@ include __DIR__ . '/../includes/header.php';
                 </div>
                 <div class="card-body">
                     <form method="POST" action="">
+                        <?= csrf_field() ?>
                         <input type="hidden" name="assign_replacement" value="1">
                         
                         <div class="row g-3">
@@ -167,6 +195,7 @@ include __DIR__ . '/../includes/header.php';
                                                 data-day="<?= $t['day_name'] ?>" 
                                                 data-start="<?= $t['start_time'] ?>" 
                                                 data-end="<?= $t['end_time'] ?>" 
+                                                data-stream="<?= (int)$t['academic_stream_id'] ?>"
                                                 data-current-inst="<?= $t['instructor_id'] ?>">
                                             <?= htmlspecialchars($t['task_type_name']) ?> - <?= formatDate($t['scheduled_date']) ?> (<?= date('h:i A', strtotime($t['start_time'])) ?> - <?= date('h:i A', strtotime($t['end_time'])) ?>) [Curr: <?= htmlspecialchars($t['current_instructor_name']) ?>]
                                         </option>
@@ -276,10 +305,12 @@ function filterInstructors() {
     const tEnd = selectedOpt.getAttribute('data-end');
     const currentInstId = parseInt(selectedOpt.getAttribute('data-current-inst'));
 
+    const preferred = new URLSearchParams(window.location.search).get('new_instructor_id');
     let availableCount = 0;
 
     allInstructors.forEach(inst => {
-        if (inst.id === currentInstId) return;
+        if (Number(inst.id) === currentInstId) return;
+        if (Number(selectedOpt.dataset.stream) && Number(inst.academic_stream_id) !== Number(selectedOpt.dataset.stream)) return;
 
         let isBusy = false;
 
@@ -309,6 +340,7 @@ function filterInstructors() {
             const opt = document.createElement('option');
             opt.value = inst.id;
             opt.textContent = `${inst.full_name} (${inst.employee_id})`;
+            opt.selected = String(inst.id) === preferred;
             instructorSelect.appendChild(opt);
             availableCount++;
         }

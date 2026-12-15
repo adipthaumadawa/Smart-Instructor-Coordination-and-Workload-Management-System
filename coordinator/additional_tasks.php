@@ -942,12 +942,16 @@ if (
             JOIN users u
                 ON i.user_id = u.id
             WHERE i.id = ?
-              AND i.status = 'active'
+              AND i.status = 'active' AND u.status = 'active' AND u.role_id = ?
+              AND (? = 0 OR i.academic_stream_id = ?)
+              AND NOT EXISTS (
+                  SELECT 1 FROM leave_records lr WHERE lr.instructor_id = i.id
+                    AND lr.status = 'Approved' AND ? BETWEEN lr.start_date AND lr.end_date
+              )
         ");
 
-
         $instrStmt->execute([
-            $instructorId
+            $instructorId, ROLE_INSTRUCTOR, $clean['stream_id'], $clean['stream_id'], $clean['preferred_date']
         ]);
 
 
@@ -999,6 +1003,7 @@ if (
                     title,
                     description,
                     task_type_id,
+                    academic_stream_id,
                     requested_by,
                     preferred_date,
                     start_time,
@@ -1011,6 +1016,7 @@ if (
                 )
                 VALUES
                 (
+                    ?,
                     ?,
                     ?,
                     ?,
@@ -1034,6 +1040,8 @@ if (
                 $clean['description'],
 
                 $clean['task_type_id'],
+
+                $clean['stream_id'] ?: null,
 
                 $_SESSION['user_id'],
 
@@ -1808,8 +1816,8 @@ function taskFieldValue(
 <!-- ====================================================
              START AND END TIME
         ===================================================== -->
-<div class="col-md-2"><label>Start Time</label><input type="time" name="start_time" class="form-control" value="<?= htmlspecialchars(substr($editTimetable['start_time'],0,5)) ?>" required></div> 
-<div class="col-md-2"><label>End Time</label><input type="time" name="end_time" class="form-control" value="<?= htmlspecialchars(substr($editTimetable['end_time'],0,5)) ?>" required></div>
+<div class="col-md-2"><label>Start Time</label><input type="time" name="start_time" class="form-control" value="<?= taskFieldValue($clean, 'start_time') ?>" required></div>
+<div class="col-md-2"><label>End Time</label><input type="time" name="end_time" class="form-control" value="<?= taskFieldValue($clean, 'end_time') ?>" required></div>
 
 
         <!-- ====================================================

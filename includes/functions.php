@@ -189,7 +189,7 @@ function getSmartSuggestions($taskTypeId, $date, $startTime, $endTime, $streamId
         JOIN users u ON i.user_id = u.id
         JOIN academic_streams ast ON i.academic_stream_id = ast.id
         JOIN departments d ON i.department_id = d.id
-        WHERE i.status = 'active'
+        WHERE i.status = 'active' AND u.status = 'active' AND u.role_id = :instructor_role
           AND NOT EXISTS (
               SELECT 1 FROM leave_records lr 
               WHERE lr.instructor_id = i.id 
@@ -199,6 +199,7 @@ function getSmartSuggestions($taskTypeId, $date, $startTime, $endTime, $streamId
     ";
     
     $params = [
+        ':instructor_role' => ROLE_INSTRUCTOR,
         ':workload_date_from' => $date,
         ':workload_date_to' => $date,
         ':leave_check_date' => $date
@@ -724,66 +725,56 @@ function hasWeeklyTimetableConflict($instructorId, $dayOfWeek, $startTime, $endT
 function getEligibleInstructorsForRequirement($requirementId) {
     global $pdo;
 
-    $reqStmt = $pdo->prepare("SELECT * FROM timetable_requirements WHERE id = ?");
-    $reqStmt->execute([$requirementId]);
-    $requirement = $reqStmt->fetch();
-    if (!$requirement) {
-        return [];
+    // Coordinator writes lock the requirement first. Serialize competing picks
+    // for the same instructors before reading their current recurring slots.
+    if ($pdo->inTransaction()) {
+        $lock = $pdo->prepare("
+            SELECT i.id FROM timetable_requirements r
+            JOIN instructors i ON r.academic_stream_id IS NULL OR i.academic_stream_id = r.academic_stream_id
+            JOIN users u ON u.id = i.user_id
+            WHERE r.id = ? AND i.status = 'active' AND u.status = 'active' AND u.role_id = ?
+            ORDER BY i.id FOR UPDATE
+        ");
+        $lock->execute([$requirementId, ROLE_INSTRUCTOR]);
+        $lock->fetchAll();
     }
 
-    $slotHours = (strtotime($requirement['end_time']) - strtotime($requirement['start_time'])) / 3600;
-
-    $sql = "
-        SELECT i.id, i.employee_id, i.max_weekly_hours, u.full_name
-        FROM instructors i
-        JOIN users u ON i.user_id = u.id
-        WHERE i.status = 'active'
-          AND i.id NOT IN (
-              SELECT instructor_id FROM timetable_slots WHERE requirement_id = :requirement_id
-          )
-    ";
-    $params = [':requirement_id' => $requirementId];
-
-    if (!empty($requirement['academic_stream_id'])) {
-        $sql .= " AND i.academic_stream_id = :stream_id";
-        $params[':stream_id'] = $requirement['academic_stream_id'];
-    }
-
-    $sql .= " ORDER BY u.full_name";
-
-    $stmt = $pdo->prepare($sql);
-    $stmt->execute($params);
-    $candidates = $stmt->fetchAll();
-
+    // Recurring conflicts apply across the weekly schedule. Capacity uses the
+    // selected academic period. Compare seconds before rounding display hours.
+    $stmt = $pdo->prepare("
+        SELECT i.id, i.employee_id, i.max_weekly_hours, u.full_name,
+               TIME_TO_SEC(TIMEDIFF(r.end_time, r.start_time)) AS slot_seconds,
+               (SELECT COALESCE(SUM(TIME_TO_SEC(TIMEDIFF(w.end_time, w.start_time))), 0)
+                  FROM timetable_slots w
+                 WHERE w.instructor_id = i.id
+                   AND (r.semester IS NULL OR w.semester = r.semester)
+                   AND (r.academic_year IS NULL OR w.academic_year = r.academic_year)) AS weekly_seconds
+          FROM timetable_requirements r
+          JOIN instructors i ON r.academic_stream_id IS NULL OR i.academic_stream_id = r.academic_stream_id
+          JOIN users u ON u.id = i.user_id
+         WHERE r.id = ? AND r.finalized = 0
+           AND i.status = 'active' AND u.status = 'active' AND u.role_id = ?
+           AND NOT EXISTS (
+               SELECT 1 FROM timetable_slots s WHERE s.instructor_id = i.id
+                 AND (s.requirement_id = r.id OR
+                      (s.day_of_week = r.day_of_week AND s.start_time < r.end_time AND s.end_time > r.start_time))
+           )
+        HAVING slot_seconds > 0 AND weekly_seconds + slot_seconds <= i.max_weekly_hours * 3600
+        ORDER BY weekly_seconds, u.full_name, i.id
+    ");
+    $stmt->execute([$requirementId, ROLE_INSTRUCTOR]);
     $eligible = [];
-    foreach ($candidates as $c) {
-        if (hasWeeklyTimetableConflict($c['id'], $requirement['day_of_week'], $requirement['start_time'], $requirement['end_time'])) {
-            continue; // already teaching/busy at that day & time
-        }
-
-        $weeklyHours = getInstructorWeeklyHours($c['id'], $requirement['semester'], $requirement['academic_year']);
-        $maxHours = (float)$c['max_weekly_hours'];
-        $remaining = $maxHours - $weeklyHours;
-
-        if ($remaining < $slotHours) {
-            continue; // would exceed their max weekly workload
-        }
-
+    foreach ($stmt as $c) {
+        $weeklyHours = $c['weekly_seconds'] / 3600;
         $eligible[] = [
             'id' => (int)$c['id'],
             'display_name' => $c['full_name'] . ' (' . $c['employee_id'] . ')',
             'employee_id' => $c['employee_id'],
-            'weekly_hours' => $weeklyHours,
-            'max_weekly_hours' => $maxHours,
-            'remaining_capacity' => round($remaining, 2),
+            'weekly_hours' => round($weeklyHours, 2),
+            'max_weekly_hours' => (float)$c['max_weekly_hours'],
+            'remaining_capacity' => round($c['max_weekly_hours'] - $weeklyHours, 2),
         ];
     }
-
-    // Least-loaded first, so both auto-assign and the manual dropdown
-    // naturally steer towards equal workload across instructors.
-    usort($eligible, function ($a, $b) {
-        return $a['weekly_hours'] <=> $b['weekly_hours'];
-    });
 
     return $eligible;
 }
