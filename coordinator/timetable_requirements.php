@@ -1,36 +1,9 @@
 <?php
-/**
- * Coordinator - Timetable Requirements
- * Smart Instructor Coordination and Workload Management System
- *
- * Non-academic staff post the semester timetable as requirements
- * (see non_academic/timetable_records.php) without picking instructors.
- * This page is where the Instructor Coordinator does the actual
- * allocation:
- *  - pick one or more instructors for a slot from a workload-filtered
- *    list (least-loaded / most available first), adding more pickers
- *    with the "+" button as needed
- *  - optionally let the system auto-fill remaining seats
- *  - remove an assigned instructor from a still-open (pending) slot
- *  - explicitly mark an allocation "Complete" once it's staffed the
- *    way the coordinator wants — this is a deliberate action, not
- *    just "required_instructors met", since the coordinator decides
- *    here how many instructors a slot really needs
- *  - completed allocations move to their own list, with Update
- *    (reopen for editing) and Delete actions
- *
- * Requires the `finalized` column on timetable_requirements:
- *   ALTER TABLE `timetable_requirements`
- *       ADD COLUMN `finalized` TINYINT(1) NOT NULL DEFAULT 0 AFTER `status`;
- * Non-academic staff post timetable requirements without selecting instructors.
- * The Instructor Coordinator allocates one or more eligible instructors here,
- * can auto-assign remaining places, and can mark an allocation complete.
- */
+
 require_once __DIR__ . '/../includes/auth.php';
 require_once __DIR__ . '/../includes/role_check.php';
 require_once __DIR__ . '/../includes/functions.php';
 require_once __DIR__ . '/../includes/dashboard_ui.php';
-require_once __DIR__ . '/../includes/ucsc/TimetableSyncRepository.php';
 require_once __DIR__ . '/../config/db.php';
 
 checkRole(ROLE_COORDINATOR);
@@ -61,11 +34,24 @@ function normalizeAcademicYear($value): string
 
 function yearMatches(array $requirement, string $selectedYear): bool
 {
+    // Overall displays every requirement
     if ($selectedYear === 'Overall') {
         return true;
     }
 
-    return normalizeAcademicYear($requirement['academic_year'] ?? '') === $selectedYear;
+    // Get the actual student academic year
+    $studentYear = (string)($requirement['student_year'] ?? '');
+
+    $yearMap = [
+        '1' => '1st Year',
+        '2' => '2nd Year',
+        '3' => '3rd Year',
+        '4' => '4th Year'
+    ];
+
+    $normalizedYear = $yearMap[$studentYear] ?? '';
+
+    return $normalizedYear === $selectedYear;
 }
 
 function timeSortRequirements(array &$requirements): void
@@ -106,20 +92,24 @@ function timeSortRequirements(array &$requirements): void
 
 function flashAndRedirect(string $message): void
 {
-    global $pdo;
-    if ($pdo instanceof PDO && $pdo->inTransaction()) $pdo->commit();
     $_SESSION['flash_coord_msg'] = $message;
-    header('Location: timetable_requirements.php');
-    exit;
-}
 
-function record_coordinator_academic_divergence(int $requirementId,string $action,array $before,array $after): void
-{
-    global $pdo;
-    if (!$pdo instanceof PDO || !$pdo->inTransaction()) throw new RuntimeException('Timetable audit requires the active operation transaction.');
-    (new UcscTimetableSyncRepository($pdo))->recordOperationalDivergence(
-        (string)$requirementId,(int)($_SESSION['user_id']??0),$action,$before,$after
-    );
+    $year = $_GET['year'] ?? 'Overall';
+
+    $allowedYears = [
+        'Overall',
+        '1st Year',
+        '2nd Year',
+        '3rd Year',
+        '4th Year'
+    ];
+
+    if (!in_array($year, $allowedYears, true)) {
+        $year = 'Overall';
+    }
+
+    header('Location: timetable_requirements.php?year=' . urlencode($year));
+    exit;
 }
 
 /* -------------------------------------------------------------
@@ -132,7 +122,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     /* Remove one instructor from a pending allocation. */
     if ($action === 'remove_slot') {
         $slotId = (int)($_POST['slot_id'] ?? 0);
-        $pdo->beginTransaction();
 
         $reqStmt = $pdo->prepare("SELECT requirement_id FROM timetable_slots WHERE id = ?");
         $reqStmt->execute([$slotId]);
@@ -140,7 +129,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         if ($row) {
             $pdo->prepare("DELETE FROM timetable_slots WHERE id = ?")->execute([$slotId]);
-            if (!empty($row['requirement_id'])) record_coordinator_academic_divergence((int)$row['requirement_id'],'instructor_removed',['slot_id'=>$slotId],['removed'=>true]);
             logActivity(
                 $_SESSION['user_id'],
                 'Timetable Assignment Removed',
@@ -152,8 +140,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             }
         }
 
-        header('Location: timetable_requirements.php');
-        exit;
+        flashAndRedirect('Instructor removed successfully.');
     }
 
     /* Assign one or more selected instructors. */
@@ -180,8 +167,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             flashAndRedirect('This allocation is already completed. Click Update first to reopen it.');
         }
 
-        $pdo->beginTransaction();
-
         $insertStmt = $pdo->prepare("
             INSERT INTO timetable_slots
                 (instructor_id, requirement_id, day_of_week, start_time, end_time,
@@ -191,7 +176,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
         $assignedCount = 0;
         $skippedCount = 0;
-        $addedInstructorIds = [];
 
         foreach ($instructorIds as $instructorId) {
             $alreadyIn = $pdo->prepare(
@@ -225,12 +209,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             ]);
 
             $assignedCount++;
-            $addedInstructorIds[]=$instructorId;
         }
 
         refreshRequirementStatus($requirementId);
-
-        if ($assignedCount>0) record_coordinator_academic_divergence($requirementId,'instructor_assigned',[],['assigned_instructor_ids'=>$addedInstructorIds,'added_count'=>$assignedCount]);
 
         if ($assignedCount > 0) {
             logActivity(
@@ -251,32 +232,6 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         flashAndRedirect($msg);
     }
 
-    /* Auto-assign remaining instructors according to the existing workload engine. */
-    if ($action === 'autofill') {
-        $requirementId = (int)($_POST['requirement_id'] ?? 0);
-
-        $reqStmt = $pdo->prepare("SELECT finalized FROM timetable_requirements WHERE id = ?");
-        $reqStmt->execute([$requirementId]);
-        $req = $reqStmt->fetch();
-
-        if (!$req) {
-            flashAndRedirect('Timetable requirement was not found.');
-        }
-
-        if (!empty($req['finalized'])) {
-            flashAndRedirect('This allocation is already completed. Click Update first to reopen it.');
-        }
-
-        $pdo->beginTransaction();
-        $filled = autoAssignTimetableRequirement($requirementId);
-        if ($filled>0) record_coordinator_academic_divergence($requirementId,'autofill',[],['added_count'=>$filled]);
-        flashAndRedirect(
-            $filled > 0
-                ? "Auto-Assign added $filled instructor(s)."
-                : 'No eligible instructors were available to Auto-Assign.'
-        );
-    }
-
     /* Mark the requirement as completed. */
     if ($action === 'complete_requirement') {
         $requirementId = (int)($_POST['requirement_id'] ?? 0);
@@ -286,10 +241,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
         $filled = (int)$countStmt->fetch()['c'];
 
         if ($filled > 0) {
-            $pdo->beginTransaction();
             $pdo->prepare("UPDATE timetable_requirements SET finalized = 1 WHERE id = ?")
                 ->execute([$requirementId]);
-            record_coordinator_academic_divergence($requirementId,'requirement_finalized',[],['finalized'=>true,'assigned_count'=>$filled]);
 
             logActivity(
                 $_SESSION['user_id'],
@@ -307,10 +260,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'reopen_requirement') {
         $requirementId = (int)($_POST['requirement_id'] ?? 0);
 
-        $pdo->beginTransaction();
         $pdo->prepare("UPDATE timetable_requirements SET finalized = 0 WHERE id = ?")
             ->execute([$requirementId]);
-        record_coordinator_academic_divergence($requirementId,'requirement_reopened',['finalized'=>true],['finalized'=>false]);
 
         logActivity(
             $_SESSION['user_id'],
@@ -325,12 +276,9 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     if ($action === 'delete_requirement') {
         $requirementId = (int)($_POST['requirement_id'] ?? 0);
 
-        $pdo->beginTransaction();
         $reqStmt = $pdo->prepare("SELECT subject FROM timetable_requirements WHERE id = ?");
         $reqStmt->execute([$requirementId]);
         $subject = $reqStmt->fetchColumn();
-
-        record_coordinator_academic_divergence($requirementId,'requirement_deleted',['subject'=>$subject===false?null:$subject],['deleted'=>true]);
 
         $pdo->prepare("DELETE FROM timetable_requirements WHERE id = ?")
             ->execute([$requirementId]);
@@ -353,9 +301,6 @@ if (!empty($_SESSION['flash_coord_msg'])) {
     $flashMsg = $_SESSION['flash_coord_msg'];
     unset($_SESSION['flash_coord_msg']);
 }
-?>
-<div class="alert alert-info">Operational timetable changes do not silently rewrite academic records. After assignment, removal, replacement, edit, or deletion, <a href="<?= htmlspecialchars(app_url('coordinator/academic_mapping.php'),ENT_QUOTES,'UTF-8') ?>">review draft academic mappings</a> and use the explicit reconciliation preview and synchronization action where authorized. Published history and unsupported allocations are preserved.</div>
-<?php
 
 /* -------------------------------------------------------------
  * Load requirements and assigned instructors.
@@ -375,9 +320,7 @@ $slotRows = $pdo->query("
     SELECT
         ts.id AS slot_id,
         ts.requirement_id,
-        ts.auto_assigned,
         ts.instructor_id,
-        i.id AS instructor_table_id,
         u.full_name,
         i.employee_id
     FROM timetable_slots ts
@@ -412,6 +355,12 @@ foreach ($requirements as $r) {
  * and timetable conflicts. Auto-Assign continues to use the existing
  * eligibility engine separately.
  */
+/* -------------------------------------------------------------
+ * Filter available instructors separately for each requirement.
+ * Only instructors without timetable conflicts are displayed.
+ * ------------------------------------------------------------- */
+
+
 $allInstructors = $pdo->query("
     SELECT
         i.id,
@@ -427,17 +376,61 @@ $allInstructors = $pdo->query("
             WHERE ts2.instructor_id = i.id
         ), 0) AS weekly_hours
     FROM instructors i
-    JOIN users u ON i.user_id = u.id
+    INNER JOIN users u ON i.user_id = u.id
+    INNER JOIN roles r ON u.role_id = r.id
+    WHERE r.role_name = 'Instructor'
+      AND u.status = 'active'
+      AND i.status = 'active'
     ORDER BY weekly_hours ASC, u.full_name ASC
 ")->fetchAll();
 
+
 $eligibleByRequirement = [];
+
 foreach ($pendingRequirements as $r) {
-    /* Keep the same complete instructor list for every timetable requirement. */
-    $eligibleByRequirement[$r['id']] = $allInstructors;
+
+    $availableInstructors = [];
+
+    foreach ($allInstructors as $inst) {
+
+        $instructorId = (int)$inst['id'];
+
+        // Check availability for this specific day and time
+        $hasConflict = hasWeeklyTimetableConflict(
+            $instructorId,
+            $r['day_of_week'],
+            $r['start_time'],
+            $r['end_time']
+        );
+
+        // Only display instructors without scheduling conflicts
+        if (!$hasConflict) {
+            $availableInstructors[] = $inst;
+        }
+    }
+
+$eligibleByRequirement[$r['id']] = $availableInstructors;
 }
 
-$yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
+/* -------------------------------------------------------------
+ * Academic year navigation
+ * ------------------------------------------------------------- */
+
+$yearButtons = [
+    'Overall',
+    '1st Year',
+    '2nd Year',
+    '3rd Year',
+    '4th Year'
+];
+
+// Get selected academic year from URL
+$currentYear = $_GET['year'] ?? 'Overall';
+
+// Validate selected year
+if (!in_array($currentYear, $yearButtons, true)) {
+    $currentYear = 'Overall';
+}
 ?>
 
 <div class="page-toolbar">
@@ -450,7 +443,7 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
             <?php foreach ($yearButtons as $index => $year): ?>
                 <button
                     type="button"
-                    class="year-filter-btn <?= $index === 0 ? 'active' : '' ?>"
+                    class="year-filter-btn <?= $year === $currentYear ? 'active' : '' ?>"
                     data-year="<?= htmlspecialchars($year) ?>"
                 >
                     <?= htmlspecialchars($year) ?>
@@ -478,7 +471,7 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
     timeSortRequirements($yearCompleted);
     ?>
 
-    <div class="year-panel <?= $yearIndex === 0 ? 'active' : '' ?>" data-year-panel="<?= htmlspecialchars($selectedYear) ?>">
+    <div class="year-panel <?= $selectedYear === $currentYear ? 'active' : '' ?>" data-year-panel="<?= htmlspecialchars($selectedYear) ?>">
 
         <!-- PENDING ALLOCATIONS -->
         <div class="card mb-4">
@@ -512,115 +505,177 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
                                     &middot; <?= htmlspecialchars($r['location']) ?>
                                     &middot; Stream: <?= htmlspecialchars($r['stream_name'] ?? 'Any') ?>
                                     &middot; <?= htmlspecialchars(normalizeAcademicYear($r['academic_year'] ?? '')) ?>
-                                    &middot; Suggested <?= (int)$r['required_instructors'] ?>
+
                                 </span>
                             </div>
                             <?= getStatusBadge($r['status']) ?>
                         </div>
 
-                        <div class="card-body">
-                            <?php if (empty($slots)): ?>
-                                <p class="text-muted small mb-3">No instructor assigned yet.</p>
-                            <?php else: ?>
-                                <ul class="list-group assigned-list">
-                                    <?php foreach ($slots as $slotIndex => $s): ?>
-                                        <li class="list-group-item">
-                                            <div class="assigned-row">
-                                                <div class="assigned-person">
-                                                    <span class="instructor-number"><?= $slotIndex + 1 ?></span>
-                                                    <strong><?= htmlspecialchars($s['full_name']) ?></strong>
-                                                    <span class="text-muted small">(<?= htmlspecialchars($s['employee_id']) ?>)</span>
-                                                    <?= $s['auto_assigned']
-                                                        ? '<span class="badge bg-secondary ms-1">Auto-assigned</span>'
-                                                        : '<span class="badge bg-primary ms-1">Manual</span>' ?>
-                                                </div>
-                                                <form method="post" class="mb-0">
-                                                    <?= csrf_field() ?>
-                                                    <input type="hidden" name="action" value="remove_slot">
-                                                    <input type="hidden" name="slot_id" value="<?= (int)$s['slot_id'] ?>">
-                                                    <button
-                                                        type="submit"
-                                                        class="btn btn-sm btn-outline-danger"
-                                                        onclick="return confirm('Remove this instructor from the slot?');"
-                                                    >Remove</button>
-                                                </form>
-                                            </div>
-                                        </li>
-                                    <?php endforeach; ?>
-                                </ul>
-                            <?php endif; ?>
+<div class="card-body">
 
-                            <!-- Multiple instructor assignment. Every row keeps a + button. -->
-                            <form method="post" id="assign-form-<?= (int)$r['id'] ?>" class="assign-instructors-form mb-0" data-requirement-id="<?= (int)$r['id'] ?>">
-                                <?= csrf_field() ?>
-                                <input type="hidden" name="action" value="assign_instructors">
-                                <input type="hidden" name="requirement_id" value="<?= (int)$r['id'] ?>">
+    <!-- =====================================
+         DISPLAY ASSIGNED INSTRUCTORS
+    ====================================== -->
 
-                                <div class="select-rows">
-                                    <div class="select-row">
-                                        <select
-                                            name="instructor_ids[]"
-                                            class="form-select form-select-sm instructor-select"
-                                            <?= empty($eligible) ? 'disabled' : '' ?>
-                                        >
-                                            <option value="">
-                                                Select instructor
-                                            </option>
-                                            <?php foreach ($eligible as $inst): ?>
-                                                <option value="<?= (int)$inst['id'] ?>">
-                                                    <?= htmlspecialchars($inst['display_name']) ?>
-                                                    
-                                                </option>
-                                            <?php endforeach; ?>
-                                        </select>
+    <?php if (!empty($slots)): ?>
 
-                                        <button
-                                            type="button"
-                                            class="btn btn-sm btn-outline-secondary plus-btn add-instructor-btn"
-                                            title="Add another instructor"
-                                            <?= empty($eligible) ? 'disabled' : '' ?>
-                                        >+</button>
-                                    </div>
-                                </div>
+        <div class="assigned-instructors-list mb-3">
 
-                            </form>
+            <?php foreach ($slots as $slotIndex => $s): ?>
 
-                            <div class="assign-action-line">
-                                <button
-                                    type="submit"
-                                    form="assign-form-<?= (int)$r['id'] ?>"
-                                    class="btn btn-sm btn-primary"
-                                    <?= empty($eligible) ? 'disabled' : '' ?>
-                                >Assign Selected</button>
+                <div class="assigned-row mb-2">
 
-                                <form method="post" class="mb-0">
-                                    <?= csrf_field() ?>
-                                    <input type="hidden" name="action" value="autofill">
-                                    <input type="hidden" name="requirement_id" value="<?= (int)$r['id'] ?>">
-                                    <button
-                                        type="submit"
-                                        class="btn btn-sm btn-outline-primary"
-                                    >Auto - Assign</button>
-                                </form>
+                    <div class="assigned-person">
 
-                                <form method="post" class="mb-0 mark-complete-form">
-                                    <?= csrf_field() ?>
-                                    <input type="hidden" name="action" value="complete_requirement">
-                                    <input type="hidden" name="requirement_id" value="<?= (int)$r['id'] ?>">
-                                    <button
-                                        type="submit"
-                                        class="btn btn-sm btn-success"
-                                        <?= empty($slots) ? 'disabled title="Assign at least one instructor first"' : '' ?>
-                                    >Mark Complete</button>
-                                </form>
-                            </div>
+                        <span class="instructor-number">
+                            <?= $slotIndex + 1 ?>
+                        </span>
 
-                            <?php if (empty($eligible)): ?>
-                                <p class="text-muted small mt-3 mb-0">
-                                    No active instructor is both free at this day/time and under the weekly hour limit.
-                                </p>
-                            <?php endif; ?>
-                        </div>
+                        <strong>
+                            <?= htmlspecialchars($s['full_name']) ?>
+                        </strong>
+
+                        <span class="text-muted small">
+                            (<?= htmlspecialchars($s['employee_id']) ?>)
+                        </span>
+
+                    </div>
+
+                    <!-- Remove instructor -->
+                    <form method="post" class="mb-0">
+
+                        <?= csrf_field() ?>
+
+                        <input type="hidden"
+                               name="action"
+                               value="remove_slot">
+
+                        <input type="hidden"
+                               name="slot_id"
+                               value="<?= (int)$s['slot_id'] ?>">
+
+                        <button type="submit"
+                                class="slot-actions"
+                                onclick="return confirm('Remove this instructor?')">
+
+                            Remove
+
+                        </button>
+
+                    </form>
+
+                </div>
+
+            <?php endforeach; ?>
+
+        </div>
+
+    <?php else: ?>
+
+        <p class="text-muted small mb-3">
+            No instructor assigned yet.
+        </p>
+
+    <?php endif; ?>
+
+
+    <!-- =====================================
+         MANUAL INSTRUCTOR SELECTION
+    ====================================== -->
+
+    <form method="post"
+          id="assign-form-<?= (int)$r['id'] ?>"
+          class="assign-instructors-form mb-0">
+
+        <?= csrf_field() ?>
+
+        <input type="hidden"
+               name="action"
+               value="assign_instructors">
+
+        <input type="hidden"
+               name="requirement_id"
+               value="<?= (int)$r['id'] ?>">
+
+        <div class="select-rows">
+
+            <div class="select-row">
+
+                <select name="instructor_ids[]"
+        class="form-select form-select-sm instructor-select"
+        <?= empty($eligible) ? 'disabled' : '' ?>>
+
+    <option value="">
+        <?= empty($eligible)
+            ? 'No available instructors'
+            : 'Select available instructor' ?>
+    </option>
+
+    <?php foreach ($eligible as $inst): ?>
+
+        <option value="<?= (int)$inst['id'] ?>">
+            <?= htmlspecialchars($inst['display_name']) ?>
+            (<?= htmlspecialchars($inst['employee_id']) ?>)
+        </option>
+
+    <?php endforeach; ?>
+
+</select>
+
+                <button type="button"
+                        class="btn btn-sm btn-outline-secondary plus-btn add-instructor-btn"
+                        title="Add another instructor">
+
+                    +
+
+                </button>
+
+            </div>
+
+        </div>
+
+        <!-- Assign Selected -->
+        <div class="assign-action-line mt-3">
+
+            <button type="submit"
+                    class="btn btn-sm btn-primary">
+
+                Assign Selected
+
+            </button>
+
+        </div>
+
+    </form>
+
+
+    <!-- =====================================
+         MARK COMPLETE
+    ====================================== -->
+
+    <form method="post" class="mb-0 mt-2">
+
+        <?= csrf_field() ?>
+
+        <input type="hidden"
+               name="action"
+               value="complete_requirement">
+
+        <input type="hidden"
+               name="requirement_id"
+               value="<?= (int)$r['id'] ?>">
+
+        <button type="submit"
+                class="btn btn-sm btn-success"
+                <?= empty($slots) ? 'disabled title="Assign at least one instructor first"' : '' ?>>
+
+            Mark Complete
+
+        </button>
+
+    </form>
+
+</div>
                     </div>
                 <?php endforeach; ?>
             </div>
@@ -640,7 +695,7 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
 
                 <?php foreach ($yearCompleted as $completedIndex => $r): ?>
                     <?php
-                    $slots = $slotsByRequirement[$r['id']] ?? [];
+                    $slots = $slotsByRequirement[$r['id']] ?? []; 
                     $completedDisplayId = 'C-' . ($completedIndex + 1);
                     $lastSlotIndex = count($slots) - 1;
                     ?>
@@ -672,9 +727,6 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
                                                 <span class="instructor-number"><?= $slotIndex + 1 ?></span>
                                                 <strong><?= htmlspecialchars($s['full_name']) ?></strong>
                                                 <span class="text-muted small">(<?= htmlspecialchars($s['employee_id']) ?>)</span>
-                                                <?= $s['auto_assigned']
-                                                    ? '<span class="badge bg-secondary ms-1">Auto-assigned</span>'
-                                                    : '<span class="badge bg-primary ms-1">Manual</span>' ?>
                                             </div>
 
                                             <!-- Update/Delete are aligned to the right of the LAST instructor row. -->
@@ -716,22 +768,52 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
     /* ---------------------------------------------------------
      * Academic-year tabs
      * --------------------------------------------------------- */
-    const filterButtons = document.querySelectorAll('.year-filter-btn');
-    const yearPanels = document.querySelectorAll('.year-panel');
+const filterButtons = document.querySelectorAll('.year-filter-btn');
+const yearPanels = document.querySelectorAll('.year-panel');
 
-    filterButtons.forEach(function (button) {
-        button.addEventListener('click', function () {
-            const year = button.dataset.year;
+function selectYear(year) {
 
-            filterButtons.forEach(function (btn) {
-                btn.classList.toggle('active', btn === button);
-            });
-
-            yearPanels.forEach(function (panel) {
-                panel.classList.toggle('active', panel.dataset.yearPanel === year);
-            });
-        });
+    // Activate selected button
+    filterButtons.forEach(button => {
+        button.classList.toggle(
+            'active',
+            button.dataset.year === year
+        );
     });
+
+    // Show selected panel
+    yearPanels.forEach(panel => {
+        panel.classList.toggle(
+            'active',
+            panel.dataset.yearPanel === year
+        );
+    });
+
+    // Save selected category in URL
+    const url = new URL(window.location.href);
+
+    url.searchParams.set('year', year);
+
+    window.history.replaceState({}, '', url);
+}
+
+// Restore category from URL after page reload
+const urlParams = new URLSearchParams(window.location.search);
+
+const savedYear = urlParams.get('year') || 'Overall';
+
+selectYear(savedYear);
+
+// Change category only when manually clicking another tab
+filterButtons.forEach(button => {
+
+    button.addEventListener('click', function () {
+
+        selectYear(this.dataset.year);
+
+    });
+
+});
 
     /* ---------------------------------------------------------
      * + button: every row has its own + button.
@@ -767,13 +849,6 @@ $yearButtons = ['Overall', '1st Year', '2nd Year', '3rd Year', '4th Year'];
 
             rowsContainer.appendChild(newRow);
             return;
-        }
-
-        /* Optional remove button is created with the keyboard-safe minus action. */
-        const removeButton = event.target.closest('.remove-instructor-btn');
-        if (removeButton) {
-            const row = removeButton.closest('.select-row');
-            if (row) row.remove();
         }
     });
 
